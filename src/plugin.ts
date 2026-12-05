@@ -14,6 +14,9 @@ import { isRecordsQuery } from "./apps/records/kinds.js";
 import { registerAppRoutes } from "./routes/apps.js";
 import type { FileStore } from "./files/store.js";
 import { multiValueKeys } from "./filterValues.js";
+import { RecordsError } from "./apps/records/statement.js";
+import { FileStoreError } from "./files/values.js";
+import { QueryProcessError } from "./sandbox/supervisor.js";
 import { createRequire } from "node:module";
 
 const PKG_VERSION: string = (() => {
@@ -260,9 +263,18 @@ async function appServerPlugin(
 }
 
 /**
- * How a failed request is answered. A 4xx is the caller's to fix, so its
- * words (and code, when it has one) are sent; a 5xx is ours, so its detail
- * goes to the log and the caller is told only that the handler failed.
+ * This server's own errors, whose words are written for the person who reads
+ * them ("still loading, try again in a moment"), whatever their status.
+ */
+const SAID_FOR_PEOPLE = [RecordsError, FileStoreError, QueryProcessError];
+
+/**
+ * How a failed request is answered. An error keeps its own status when it
+ * has one from 400 to 599; one without is a 500. A 4xx is the caller's to
+ * fix, so its words (and code, when it has one) are sent. A 5xx is ours: its
+ * detail goes to the log and the caller is told only that the handler
+ * failed, unless it is one of this server's own errors (SAID_FOR_PEOPLE),
+ * whose words are sent as they are.
  *
  * The words are in `error` and again in `message`, beside `statusCode`:
  * routes that Fastify used to answer itself sent `{ statusCode, code,
@@ -273,7 +285,8 @@ function sendError(fastify: FastifyInstance) {
   return async (error: Error & { statusCode?: number; code?: unknown }, _request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
     const status = typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500;
     fastify.log.error({ err: error, statusCode: status }, "app-server handler error");
-    if (status >= 500) return reply.code(status).send({ statusCode: status, error: HANDLER_FAILED, message: HANDLER_FAILED });
+    const ours = SAID_FOR_PEOPLE.some((Kind) => error instanceof Kind);
+    if (status >= 500 && !ours) return reply.code(status).send({ statusCode: status, error: HANDLER_FAILED, message: HANDLER_FAILED });
     return reply.code(status).send({
       statusCode: status,
       ...(typeof error.code === "string" ? { code: error.code } : {}),

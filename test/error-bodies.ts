@@ -1,7 +1,9 @@
 // A handler that fails must never hand its internal message to the caller,
 // on any route, whether the server keeps files (the default) or not: a 5xx
 // says only that the handler failed, and the detail goes to the log. A 4xx
-// is the caller's to fix and keeps its words.
+// is the caller's to fix and keeps its words, and so do this server's own
+// errors (records, file store, query processes), which are written for
+// people, at any status.
 //   npx tsx test/error-bodies.ts
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -10,10 +12,16 @@ import { join } from "node:path";
 import { Writable } from "node:stream";
 import Fastify from "fastify";
 import { registerAppPages } from "../src/index.js";
+import { RecordsError } from "../src/apps/records/statement.js";
+import { FileStoreError } from "../src/files/values.js";
+import { QueryProcessError } from "../src/sandbox/supervisor.js";
 import type { AppServerConfig, PageDefinition } from "../src/types.js";
 
 const SECRET = "secret internal detail";
 const GENERIC = "Internal server error in app-server handler";
+const LOADING = "The records are still being loaded. Try again in a moment.";
+const BUSY = "Too many queries are running. Try again in a moment.";
+const FULL = "The file store is out of room.";
 let passed = 0;
 const fail = (): never => {
   throw new Error(SECRET);
@@ -59,6 +67,14 @@ for (const filesOn of [true, false]) {
     resources: {
       boom: { fetch: async () => fail(), context: async () => fail() },
       ok: { fetch: async () => ({ rows: [], total: 0 }) },
+      // This server's own errors, written for people.
+      loading: { fetch: async () => { throw new RecordsError(503, LOADING); } },
+      busy: { fetch: async () => { throw new QueryProcessError(503, BUSY, "busy"); } },
+      full: { fetch: async () => { throw new FileStoreError(507, FULL, "DISK_FULL"); } },
+      // Anything else that fails with a 5xx keeps its status, not its words.
+      upstream: { fetch: async () => { throw Object.assign(new Error(`${SECRET}: upstream refused`), { statusCode: 503 }); } },
+      // What a database driver throws: a code and words of its own, no status.
+      database: { fetch: async () => { throw Object.assign(new Error(`relation "${SECRET}" does not exist`), { code: "42P01", severity: "ERROR", routine: "parserOpenTable" }); } },
     },
     actions: { boom: async () => fail() },
   };
@@ -118,6 +134,19 @@ for (const filesOn of [true, false]) {
     assert.equal(badJson.statusCode, 400, label);
     const why = badJson.json();
     assert.ok(typeof why.error === "string" && why.error.length > 0 && why.message === why.error && why.statusCode === 400 && typeof why.code === "string", `${label}: a body that is not JSON says why: ${badJson.body}`);
+    // A 5xx of this server's own keeps its words and its status.
+    const spoken = async (resource: string) => (await server.inject({ method: "GET", url: `/data/${resource}`, headers: auth })).json();
+    assert.deepEqual(await spoken("loading"), { statusCode: 503, error: LOADING, message: LOADING }, `${label}: a records 503`);
+    assert.deepEqual(await spoken("busy"), { statusCode: 503, error: BUSY, message: BUSY }, `${label}: a query-process 503`);
+    assert.deepEqual(await spoken("full"), { statusCode: 507, code: "DISK_FULL", error: FULL, message: FULL }, `${label}: a file-store 507`);
+    // Any other 5xx: its status, never its words or its code.
+    const upstream = await server.inject({ method: "GET", url: "/data/upstream", headers: auth });
+    assert.deepEqual([upstream.statusCode, upstream.json()], [503, { statusCode: 503, error: GENERIC, message: GENERIC }], `${label}: a plain 503`);
+    const database = await server.inject({ method: "GET", url: "/data/database", headers: auth });
+    assert.deepEqual([database.statusCode, database.json()], [500, { statusCode: 500, error: GENERIC, message: GENERIC }], `${label}: a database driver's error`);
+    assert.ok(!upstream.body.includes(SECRET) && !database.body.includes(SECRET) && !database.body.includes("42P01"), `${label}: nothing of theirs is sent`);
+    passed += 6;
+
     // Routes that answer for themselves are unchanged.
     const missing = await server.inject({ method: "GET", url: "/data/nope", headers: auth });
     assert.deepEqual([missing.statusCode, missing.json()], [404, { error: 'Resource "nope" not found' }], label);

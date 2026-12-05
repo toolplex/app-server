@@ -130,12 +130,12 @@ as it is and `filterList` reads it as `['[Unassigned]']`, the same as its
 encoded form; a list cut short is one value that matches nothing. A request
 is refused with 400 when a filter declared `multiple` holds more than
 `max_selected` values, a value longer than 500 characters, more than 4,000
-characters in all, or is a JSON list holding anything but text. Sending a key twice (`?region=North&region=South`) is not a list: the
-last one wins, as it always has. Once any page declares a key `multiple`,
-that key is checked this way on every route (its limits apply there too); a
-page that declares the same key as a single dropdown still receives its one
-value exactly as sent, so a handler that compares the whole string keeps
-working.
+characters in all, or is a JSON list holding anything but text. Sending a
+key twice (`?region=North&region=South`) is not a list: the last one wins,
+as it always has. Once any page declares a key `multiple`, that key is
+checked this way on every route (its limits apply there too); a page that
+declares the same key as a single dropdown still receives its one value
+exactly as sent, so a handler that compares the whole string keeps working.
 
 Clients receive a `multiple` filter with `max_selected`, every starting value
 in `default_values`, and `default` as one string only when there is exactly
@@ -252,11 +252,23 @@ order_detail: {
 
 **Context** — receives `{ filters?, selection? }`, returns `{ summary, selection?, suggestions? }`. Used by the ToolPlex agent to understand what's on screen.
 
-**When a handler throws.** An error with a 4xx `statusCode` is the caller's
-to fix and is answered with its own words: `{ statusCode, code?, error,
-message }` (`error` and `message` hold the same text). Anything else is a
-500 that says only `"Internal server error in app-server handler"`; the
-error itself goes to the server's log, never to the caller.
+**When a handler throws.** The reply is `{ statusCode, code?, error,
+message }`: `error` and `message` hold the same text, and `statusCode` is
+the reply's status. An error keeps its own `statusCode` when it has one from
+400 to 599 (a 502, 503 or 504 stays what it is); only an error with no
+status is a 500.
+
+- A 4xx is the caller's to fix and says its own words, with its `code`.
+- A 5xx says only `"Internal server error in app-server handler"`, and the
+  error itself goes to the server's log, never to the caller.
+- Except this server's own errors (from an app's records, the file store,
+  or the processes that run queries), whose words are written for the
+  person reading them: they keep their words at any status, such as a 503
+  while an app's records are still being loaded.
+
+The file, snapshot and results routes answer in their own shape,
+`{ error, code? }`: the file store's own errors with their words, and any
+other 5xx with `"Internal server error"`.
 
 **Filters with several values.** `filters` holds one string per key; for a
 filter declared `multiple`, read the list with `filterList`, and turn it into
