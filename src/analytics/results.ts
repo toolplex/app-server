@@ -183,7 +183,7 @@ export class ResultRunner {
   /** Stop every running job (the server is closing); each leaves nothing behind. */
   async close(): Promise<void> {
     const running = [...this.jobs.values()].filter((j) => j.status === "running");
-    for (const j of running) j.controller.abort(new FileStoreError(503, "The server is restarting. Nothing was saved. Try again in a moment."));
+    for (const j of running) j.controller.abort(new FileStoreError(503, "The server is restarting. Nothing was saved. Try again in a moment.", "SERVER_RESTARTING"));
     await Promise.all(running.map((j) => j.settled));
   }
 
@@ -195,7 +195,9 @@ export class ResultRunner {
       job.controller.abort(
         job.phase === "reading"
           ? new FileStoreError(408, `The query took longer than ${seconds}, so nothing was saved. ${narrowOrAggregate}`)
-          : new FileStoreError(503, `The server was busy for the ${seconds} a result may take, so nothing was saved. Try again in a moment.`),
+          : job.phase === "saving"
+            ? afterRun()
+            : new FileStoreError(503, `The server was busy for the ${seconds} a result may take, so the query was not run. Try again in a moment.`, "BUSY"),
       );
     }, this.limits.timeoutMs);
     let staged: string | null = null;
@@ -343,7 +345,16 @@ export class ResultRunner {
    * 502, its words kept to this server's log (they can name a host).
    */
   private failure(job: Job, err: unknown): { statusCode: number; message: string; code?: string } {
-    if (err instanceof FileStoreError) return { statusCode: err.statusCode, message: err.message, ...(err.code ? { code: err.code } : {}) };
+    if (err instanceof FileStoreError) {
+      // Busy is 503, which callers send again, only while nothing has run.
+      // Once the query has run, sending it again runs it again: 504.
+      if (err.statusCode === 503 && !err.code) {
+        if (job.phase === "saving") err = afterRun();
+        else err = new FileStoreError(503, err.message, "BUSY");
+      }
+      const e = err as FileStoreError;
+      return { statusCode: e.statusCode, message: e.message, ...(e.code ? { code: e.code } : {}) };
+    }
     const message = err instanceof Error ? err.message : String(err);
     const firstLine = message.split("\n")[0].trim();
     const code = String((err as { code?: unknown } | null)?.code ?? "");
@@ -392,6 +403,11 @@ function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
       },
     );
   });
+}
+
+/** The query ran, but its result could not be saved in time: not 503, so that it is not sent again at once. */
+function afterRun(): FileStoreError {
+  return new FileStoreError(504, "The query ran, but the server stayed too busy to save its result in time. Nothing was saved. Try again later.", "BUSY_AFTER_RUN");
 }
 
 /**

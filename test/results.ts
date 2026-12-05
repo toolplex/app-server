@@ -358,6 +358,43 @@ try {
     await t.close();
   }
 
+  // 8b. Busy: 503 only while nothing has run; once the query has run, 504 BUSY_AFTER_RUN.
+  {
+    const seen: Seen = { sql: [], closed: 0, signals: [] };
+    const t = await setup({ stream: fakeStream([{ rows: [{ a: 1 }] }], seen), files: { maxConcurrentIngests: 1 }, limits: { timeoutMs: 400 } });
+    // every turn at reading taken: the query never runs
+    const turns = (t.runner as unknown as { turns: IngestQueue }).turns;
+    const reading = await turns.acquire({ maxWaitMs: 1000, busy: "busy" });
+    const notRun = await t.post("SELECT a FROM t");
+    assert.equal(notRun.statusCode, 503, notRun.body);
+    assert.equal(notRun.json().code, "BUSY");
+    assert.match(notRun.json().error, /the query was not run/);
+    assert.equal(seen.sql.length, 0);
+    reading();
+    // every turn at ingesting taken: the query runs, its result cannot be saved in time
+    const ingests = (t.store as unknown as { ingests: IngestQueue }).ingests;
+    const loading = await ingests.acquire({ maxWaitMs: 1000, busy: "busy" });
+    const ran = await t.post("SELECT a FROM t");
+    assert.equal(ran.statusCode, 504, ran.body);
+    assert.equal(ran.json().code, "BUSY_AFTER_RUN");
+    assert.match(ran.json().error, /The query ran, but the server stayed too busy to save its result in time\. Nothing was saved\./);
+    assert.equal(seen.sql.length, 1);
+    loading();
+    await tick(20);
+    assert.deepEqual(await t.leftovers(), [], "nothing left");
+    await t.close();
+    // stopped by the server closing: 503, said so
+    const gate = new Promise<void>(() => {});
+    const closing = await setup({ stream: fakeStream([{ rows: [{ a: 1 }] }], seen, { gate, gateAfter: 0 }), answerWithinMs: 50 });
+    const running = (await closing.post("SELECT a FROM t")).json();
+    const stopping = closing.runner.close();
+    await stopping;
+    const after = closing.runner.get(running.id, { userId: "u1", orgId: "org1" });
+    assert.equal(after.error?.statusCode, 503);
+    assert.equal(after.error?.code, "SERVER_RESTARTING");
+    await closing.close();
+  }
+
   // 9. Several at once on a server with one turn: they take turns and all finish.
   {
     const seen: Seen = { sql: [], closed: 0, signals: [] };

@@ -440,7 +440,11 @@ more than 1,000,000 rows, more than a report can hold. Nothing was saved.
 Narrow it (a period, a region) or aggregate it."), 413 with
 `code: "RESULT_TOO_LARGE"` when the rows would take more disk than the
 volume can spare above its floor (or 4 GB), 408 when the time runs out
-while the query is read, 503 when the server stayed busy for all of it.
+while the query is read, 503 with `code: "BUSY"` when the server stayed
+busy for all of it and the query never ran, 504 with
+`code: "BUSY_AFTER_RUN"` when the query ran but its result could not be
+saved in time (not 503, so that a caller does not send it again at once),
+503 with `code: "SERVER_RESTARTING"` when the server stopped it.
 An error from the database is read by its `code`: an error in the query
 itself (any SQLSTATE outside the connection, shutdown, resource and
 system classes, such as a column that does not exist or a division by
