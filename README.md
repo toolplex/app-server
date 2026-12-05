@@ -121,9 +121,13 @@ values: no rows, never a wrong total. While `NODE_ENV` is not `production`,
 the server logs a warning the first time a resource returns no rows for
 several values of a filter, asking whether its handler reads `filterList`.
 
-A request is refused with 400 when a filter declared `multiple` holds more
-than `max_selected` values, a value longer than 500 characters, more than
-4,000 characters in all, or starts with `[` without being a JSON list of
+A value that starts with `[` is a list only when it is JSON. Otherwise it is
+one value: `[Unassigned]` picked in an older client's single dropdown arrives
+as it is and reads back as `['[Unassigned]']` (canonically
+`'["[Unassigned]"]'`), and a list cut short is one value that matches
+nothing. A request is refused with 400 when a filter declared `multiple`
+holds more than `max_selected` values, a value longer than 500 characters,
+more than 4,000 characters in all, or is a JSON list holding anything but
 text. Sending a key twice (`?region=North&region=South`) is not a list: the
 last one wins, as it always has. Once any page declares a key `multiple`,
 that key is read this way on every route; a single-value filter elsewhere

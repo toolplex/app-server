@@ -14,9 +14,12 @@
 // (JavaScript's default sort), so the same choice is the same string whatever
 // order it was picked in. Empty values are dropped: "" is All, never a value.
 //
-// Reading it back: "" is no values; a string that starts with "[" must be a
-// JSON list of strings (anything else is refused); any other string is one
-// value. Handlers read a filter with `filterList(req.filters, key)`.
+// Reading it back: "" is no values; a string that starts with "[" and is
+// JSON is a list, which must hold text values only (anything else in it is
+// refused); any other string, including one that starts with "[" but is not
+// JSON ("[Unassigned]", as a client that predates `multiple` sends it from
+// its single dropdown), is one value. Handlers read a filter with
+// `filterList(req.filters, key)`.
 //
 // Repeated query keys (`?region=North&region=South`) are NOT a way to send a
 // list: the last one wins, as it always has.
@@ -77,8 +80,9 @@ export function encodeFilterValues(values: readonly string[]): string {
 
 /**
  * The values a filter string holds: de-duplicated, without empty values, in
- * code-unit order. A string that starts with "[" and is not a JSON list of
- * strings throws FilterValueError ("malformed").
+ * code-unit order. A string that starts with "[" but is not JSON is that one
+ * value. A JSON list that holds anything but text throws FilterValueError
+ * ("malformed").
  */
 export function decodeFilterValues(raw: string): string[] {
   if (raw === "") return [];
@@ -87,10 +91,11 @@ export function decodeFilterValues(raw: string): string[] {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new FilterValueError("A filter value that starts with \"[\" must be a JSON list of text values.", "malformed");
+    // Not a list at all: one value that happens to start with "[".
+    return [raw];
   }
   if (!Array.isArray(parsed) || parsed.some((v) => typeof v !== "string")) {
-    throw new FilterValueError("A filter value that starts with \"[\" must be a JSON list of text values.", "malformed");
+    throw new FilterValueError("A list of filter values must hold text values only.", "malformed");
   }
   return canonical(parsed as string[]);
 }
@@ -99,10 +104,11 @@ export function decodeFilterValues(raw: string): string[] {
  * The values of one filter, for a handler: `[]` when the filter is not set
  * (All), one value for a plain string, every value for a list.
  *
- * Lenient where decodeFilterValues is strict: a value that starts with "["
- * but is not a list is read as that one value, which is what a single-value
- * filter sends. (The framework has already refused a malformed list on a key
- * declared `multiple`, so a handler never sees one there.)
+ * Never throws: where decodeFilterValues refuses (a JSON list holding
+ * something other than text), the string is read as that one value, which
+ * is what a single-value filter sends. (The framework has already refused
+ * such a list on a key declared `multiple`, so a handler never sees one
+ * there.)
  */
 export function filterList(filters: Readonly<Record<string, string | undefined>> | null | undefined, key: string): string[] {
   const raw = filters && Object.hasOwn(filters, key) ? filters[key] : undefined;
@@ -117,8 +123,9 @@ export function filterList(filters: Readonly<Record<string, string | undefined>>
 /**
  * One filter's value as it may arrive (a string, or a list from a JSON body),
  * checked and rewritten to its canonical string. Throws FilterValueError when
- * it cannot be read, holds more than `maxSelected` values, has a value over
- * 500 characters, or encodes to more than 4,000.
+ * it is a list holding something other than text, holds more than
+ * `maxSelected` values, has a value over 500 characters, or encodes to more
+ * than 4,000.
  */
 export function normalizeFilterValue(input: unknown, maxSelected: number = FILTER_VALUE_LIMITS.defaultMaxSelected, key?: string): string {
   const name = key ? `Filter "${key}"` : "A filter";

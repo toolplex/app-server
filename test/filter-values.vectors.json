@@ -1,6 +1,10 @@
 {
-  "about": "Shared test vectors for multi-value page filters (a dropdown filter with multiple: true). Every implementation of the codec (app-server, API, cloud agent, desktop, phone) must pass all of them. encode: encodeFilterValues(values) === encoded. decode: decodeFilterValues(raw) deep-equals values, or throws a malformed error. normalize: normalizeFilterValue(input, max_selected ?? limits.default_max_selected) === canonical, or fails with error. Order is UTF-16 code-unit order (JavaScript's default sort); lengths are in UTF-16 code units; JSON is JSON.stringify output (no spaces).",
-  "version": 1,
+  "about": "Shared test vectors for multi-value page filters (a dropdown filter with multiple: true). Every implementation of the codec (app-server, API, cloud agent, desktop, phone) must pass all of them. A string that starts with [ is a list only when it is JSON; otherwise it is one value. encode: encodeFilterValues(values) === encoded. decode: decodeFilterValues(raw) deep-equals values, or throws a malformed error. normalize: normalizeFilterValue(input, max_selected ?? limits.default_max_selected) === canonical, or fails with error. Order is UTF-16 code-unit order (JavaScript's default sort); lengths are in UTF-16 code units; JSON is JSON.stringify output (no spaces).",
+  "version": 2,
+  "changes": {
+    "2": "A string that starts with [ but is not JSON (e.g. [Unassigned], or a list cut short) is now one literal value instead of a malformed error; malformed is only a JSON list holding something other than text.",
+    "1": "First version."
+  },
   "limits": {
     "default_max_selected": 50,
     "max_selected_ceiling": 100,
@@ -763,19 +767,46 @@
       ]
     },
     {
-      "name": "malformed: a bare value that starts with [",
+      "name": "not JSON: a value that starts with [ is that one value",
       "raw": "[Unassigned]",
-      "error": "malformed"
+      "values": [
+        "[Unassigned]"
+      ]
     },
     {
-      "name": "malformed: only [",
+      "name": "not JSON: only [",
       "raw": "[",
-      "error": "malformed"
+      "values": [
+        "["
+      ]
     },
     {
-      "name": "malformed: cut short",
+      "name": "not JSON: a list cut short is one literal value",
       "raw": "[\"North\",\"Sou",
-      "error": "malformed"
+      "values": [
+        "[\"North\",\"Sou"
+      ]
+    },
+    {
+      "name": "not JSON: unquoted",
+      "raw": "[North]",
+      "values": [
+        "[North]"
+      ]
+    },
+    {
+      "name": "not JSON: [] followed by text",
+      "raw": "[] Other",
+      "values": [
+        "[] Other"
+      ]
+    },
+    {
+      "name": "not JSON: two lists",
+      "raw": "[\"a\"][\"b\"]",
+      "values": [
+        "[\"a\"][\"b\"]"
+      ]
     },
     {
       "name": "malformed: numbers",
@@ -793,8 +824,8 @@
       "error": "malformed"
     },
     {
-      "name": "malformed: unquoted",
-      "raw": "[North]",
+      "name": "malformed: true",
+      "raw": "[true]",
       "error": "malformed"
     }
   ],
@@ -1294,13 +1325,28 @@
       "error": "encoded_too_long"
     },
     {
-      "name": "malformed string",
+      "name": "a value that starts with [ but is not JSON (an older client's single dropdown)",
       "input": "[Unassigned]",
+      "canonical": "[\"[Unassigned]\"]"
+    },
+    {
+      "name": "a list cut short is one literal value",
+      "input": "[\"North\",\"Sou",
+      "canonical": "[\"[\\\"North\\\",\\\"Sou\"]"
+    },
+    {
+      "name": "a value of 501 characters that starts with [ and is not JSON",
+      "input": "[zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "error": "value_too_long"
+    },
+    {
+      "name": "a JSON list string holding a number",
+      "input": "[\"North\",1]",
       "error": "malformed"
     },
     {
-      "name": "cut short",
-      "input": "[\"North\",\"Sou",
+      "name": "a JSON list string holding null",
+      "input": "[null]",
       "error": "malformed"
     },
     {

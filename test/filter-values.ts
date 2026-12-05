@@ -78,9 +78,10 @@ for (const v of vectors.normalize) {
 }
 check(vectors.encode.length >= 25 && vectors.decode.length >= 20 && vectors.normalize.length >= 20, "the vectors are all there");
 
-// filterList is lenient where decode is strict: what a single-value filter
-// sends ("[draft]") is that one value.
+// A value that starts with "[" but is not JSON ("[draft]") is that one value;
+// filterList never throws, even where decode refuses (a list of numbers).
 same(filterList({ status: "[draft]" }, "status"), ["[draft]"], "a single filter's value that starts with [");
+same(filterList({ status: "[1,2]" }, "status"), ["[1,2]"], "filterList reads what decode refuses as one value");
 same(filterList(undefined, "region"), [], "no filters");
 same(filterList({}, "region"), [], "filter not set");
 same(filterList({ region: "" }, "region"), [], "All");
@@ -352,8 +353,13 @@ try {
   same([r.body.total, r.saw?.region], [8, '["[Unassigned]"]'], "/data: a value that starts with [");
   r = await data({ region: "" });
   same([r.body.total, r.saw?.region], [40, ""], "/data: All");
+  // What a client that predates `multiple` sends from its single dropdown.
   r = await data({ region: "[Unassigned]" });
-  same([r.status, /must be a JSON list/.test(r.body.error)], [400, true], "/data: a malformed list is refused");
+  same([r.status, r.body.total, r.saw?.region], [200, 8, '["[Unassigned]"]'], "/data: a raw value that starts with [ is that one value");
+  r = await data({ region: '["North","Sou' });
+  same([r.status, r.body.total, r.saw?.region], [200, 0, JSON.stringify(['["North","Sou'])], "/data: a list cut short is one literal value, matching nothing");
+  r = await data({ region: "[1,2]" });
+  same([r.status, r.body.code, /must hold text values only/.test(r.body.error)], [400, "malformed", true], "/data: a JSON list of numbers is refused");
   r = await data({ region: '["North","South","East","West"]' });
   same([r.status, r.body.error], [400, 'Filter "region" has 4 values; at most 3 may be chosen.'], "/data: over max_selected");
   r = await data({ region: JSON.stringify(["x".repeat(501)]) });
@@ -380,14 +386,15 @@ try {
   const csv = await get(`/download/orders?${q({ region: '["South","North"]' })}`);
   same([csv.statusCode, lastSeen("fetch")?.region], [200, '["North","South"]'], "/download: canonical");
   same(csv.body.trim().split("\r\n").length - 1, north + south, "/download: every row of both values");
-  same((await get(`/download/orders?${q({ region: "[North" })}`)).statusCode, 400, "/download: malformed refused before the file starts");
+  same((await get(`/download/orders?${q({ region: "[1]" })}`)).statusCode, 400, "/download: malformed refused before the file starts");
 
   // /context
   const ctx = await get(`/context/orders?${q({ region: '["South","North"]', status: "open" })}`);
   same([ctx.statusCode, lastSeen("context")], [200, { region: '["North","South"]', status: "open" }], "/context/:resource");
   const pctx = await get(`/context/page/sales?${q({ region: '["South","North"]' })}`);
   same([pctx.statusCode, lastSeen("context")?.region], [200, '["North","South"]'], "/context/page");
-  same((await get(`/context/orders?${q({ region: "[x" })}`)).statusCode, 400, "/context: malformed refused");
+  same((await get(`/context/orders?${q({ region: "[null]" })}`)).statusCode, 400, "/context: malformed refused");
+  same([(await get(`/context/orders?${q({ region: "[Unassigned]" })}`)).statusCode, lastSeen("context")?.region], [200, '["[Unassigned]"]'], "/context: a raw value that starts with [");
 
   // /actions, JSON
   let a = await post("/actions/export", { ids: [], filters: { region: ["South", "North"], status: "open" } });
@@ -406,13 +413,16 @@ try {
   same([m.statusCode, m.json().affected, lastSeen("upload")], [200, 1, { region: '["North","South"]', status: "open" }], "/actions multipart: a list is encoded, not run together");
   m = await postMultipart("/actions/upload", { _filters: JSON.stringify({ status: ["a", "b"], n: 5 }) }, { name: "file", content: "x" });
   same(lastSeen("upload"), { status: "a,b", n: "5" }, "/actions multipart: other keys made text as before");
-  m = await postMultipart("/actions/upload", { _filters: JSON.stringify({ region: "[North" }) }, { name: "file", content: "x" });
+  m = await postMultipart("/actions/upload", { _filters: JSON.stringify({ region: "[1,2]" }) }, { name: "file", content: "x" });
   same(m.statusCode, 400, "/actions multipart: malformed refused");
+  m = await postMultipart("/actions/upload", { _filters: JSON.stringify({ region: "[Unassigned]" }) }, { name: "file", content: "x" });
+  same([m.statusCode, lastSeen("upload")?.region], [200, '["[Unassigned]"]'], "/actions multipart: a raw value that starts with [");
 
   // /snapshots/estimate and /snapshots
   const est = await post("/snapshots/estimate", { pageId: "sales", resources: ["orders"], filters: { region: ["South", "North"] } });
   same([est.statusCode, est.json().totals.orders, lastSeen("fetch")?.region], [200, north + south, '["North","South"]'], "/snapshots/estimate");
-  same((await post("/snapshots/estimate", { pageId: "sales", filters: { region: "[x" } })).statusCode, 400, "/snapshots/estimate: malformed refused");
+  same((await post("/snapshots/estimate", { pageId: "sales", filters: { region: "[true]" } })).statusCode, 400, "/snapshots/estimate: malformed refused");
+  same((await post("/snapshots/estimate", { pageId: "sales", resources: ["orders"], filters: { region: "[Unassigned]" } })).json().totals.orders, 8, "/snapshots/estimate: a raw value that starts with [");
   const snap = await post("/snapshots", { pageId: "sales", resources: ["orders"], filters: { region: '["South","North"]', status: "open" } });
   same([snap.statusCode, snap.json().rowCounts?.orders, lastSeen("fetch")?.region], [200, pick({ region: '["North","South"]', status: "open" }).length, '["North","South"]'], "/snapshots");
   same((await post("/snapshots", { pageId: "sales", resources: ["orders"], filters: { region: ["North", "South", "East", "West"] } })).statusCode, 400, "/snapshots: over max_selected");
