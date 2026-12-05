@@ -274,7 +274,8 @@ const SAID_FOR_PEOPLE = [RecordsError, FileStoreError, QueryProcessError];
  * fix, so its words (and code, when it has one) are sent. A 5xx is ours: its
  * detail goes to the log and the caller is told only that the handler
  * failed, unless it is one of this server's own errors (SAID_FOR_PEOPLE),
- * whose words are sent as they are.
+ * whose words are sent as they are (never at 500: that is how those classes
+ * wrap an unexpected error).
  *
  * The words are in `error` and again in `message`, beside `statusCode`:
  * routes that Fastify used to answer itself sent `{ statusCode, code,
@@ -285,7 +286,9 @@ function sendError(fastify: FastifyInstance) {
   return async (error: Error & { statusCode?: number; code?: unknown }, _request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
     const status = typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500;
     fastify.log.error({ err: error, statusCode: status }, "app-server handler error");
-    const ours = SAID_FOR_PEOPLE.some((Kind) => error instanceof Kind);
+    // A 500 is never one of these words: the records and file-store code wrap
+    // an unexpected error, words and all, in their own class at 500.
+    const ours = status !== 500 && SAID_FOR_PEOPLE.some((Kind) => error instanceof Kind);
     if (status >= 500 && !ours) return reply.code(status).send({ statusCode: status, error: HANDLER_FAILED, message: HANDLER_FAILED });
     return reply.code(status).send({
       statusCode: status,

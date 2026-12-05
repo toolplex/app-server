@@ -71,6 +71,9 @@ for (const filesOn of [true, false]) {
       loading: { fetch: async () => { throw new RecordsError(503, LOADING); } },
       busy: { fetch: async () => { throw new QueryProcessError(503, BUSY, "busy"); } },
       full: { fetch: async () => { throw new FileStoreError(507, FULL, "DISK_FULL"); } },
+      // The same classes wrap an unexpected error at 500, words and all: never sent.
+      wrapped: { fetch: async () => { throw new RecordsError(500, `${SECRET}: an unexpected failure`); } },
+      wrappedFile: { fetch: async () => { throw new FileStoreError(500, `${SECRET}: an unexpected failure`); } },
       // Anything else that fails with a 5xx keeps its status, not its words.
       upstream: { fetch: async () => { throw Object.assign(new Error(`${SECRET}: upstream refused`), { statusCode: 503 }); } },
       // What a database driver throws: a code and words of its own, no status.
@@ -145,7 +148,12 @@ for (const filesOn of [true, false]) {
     const database = await server.inject({ method: "GET", url: "/data/database", headers: auth });
     assert.deepEqual([database.statusCode, database.json()], [500, { statusCode: 500, error: GENERIC, message: GENERIC }], `${label}: a database driver's error`);
     assert.ok(!upstream.body.includes(SECRET) && !database.body.includes(SECRET) && !database.body.includes("42P01"), `${label}: nothing of theirs is sent`);
-    passed += 6;
+    for (const r of ["wrapped", "wrappedFile"]) {
+      const w = await server.inject({ method: "GET", url: `/data/${r}`, headers: auth });
+      assert.deepEqual([w.statusCode, w.json()], [500, { statusCode: 500, error: GENERIC, message: GENERIC }], `${label}: ${r} at 500`);
+      assert.ok(!w.body.includes(SECRET), `${label}: ${r} sends nothing of its own`);
+    }
+    passed += 8;
 
     // Routes that answer for themselves are unchanged.
     const missing = await server.inject({ method: "GET", url: "/data/nope", headers: auth });
