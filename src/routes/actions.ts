@@ -177,7 +177,7 @@ async function parseMultipart(request: FastifyRequest, multiKeys: MultiValueKeys
   const params: Record<string, unknown> = {};
   const files: Record<string, UploadedFile[]> = {};
   let ids: (string | number)[] = [];
-  let filters: Record<string, string> = {};
+  let rawFilters: Record<string, unknown> = {};
 
   for await (const part of reqWithParts.parts()) {
     if (part.type === "file") {
@@ -199,13 +199,10 @@ async function parseMultipart(request: FastifyRequest, multiKeys: MultiValueKeys
       } else if (fieldname === "_filters") {
         const parsed = parseJsonObject(value);
         // A key declared `multiple` may hold a list, which String() would
-        // run together ("North,South"); it is encoded instead. Every other
-        // key is made text as before.
-        filters = normalizeFilterBag(
-          Object.fromEntries(
-            Object.entries(parsed).map(([k, v]) => [k, multiKeys.has(k) && Array.isArray(v) ? v : String(v)]),
-          ),
-          multiKeys,
+        // run together ("North,South"); it is kept to be encoded. Every
+        // other key is made text as before.
+        rawFilters = Object.fromEntries(
+          Object.entries(parsed).map(([k, v]) => [k, multiKeys.has(k) && Array.isArray(v) ? v : String(v)]),
         );
       } else if (fieldname === "_params") {
         const parsed = parseJsonObject(value);
@@ -217,6 +214,9 @@ async function parseMultipart(request: FastifyRequest, multiKeys: MultiValueKeys
     }
   }
 
+  // Checked once the whole body has been read, so a refused filter never
+  // leaves the rest of the request unread.
+  const filters = normalizeFilterBag(rawFilters, multiKeys);
   return { ids, params, filters, files };
 }
 
