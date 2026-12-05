@@ -3,6 +3,7 @@ import type {
   Section,
   FetchResponse,
   ActionResponse,
+  Filter,
 } from "./types.js";
 import { APP_PLACES, APP_SECTION_LIMITS } from "./apps/types.js";
 import type { AppKind } from "./apps/types.js";
@@ -10,6 +11,7 @@ import { validateEncodingKeys } from "./apps/encoding/records.js";
 import { isRecordsQuery, recordRelation } from "./apps/records/kinds.js";
 import { FIELD_KEY, RESERVED_WORDS } from "./apps/records/types.js";
 import { appRecordsOf, sectionsOf } from "./apps/records/resource.js";
+import { FILTER_VALUE_LIMITS, encodeFilterValues, maxSelectedOf } from "./filterValues.js";
 
 // ---------------------------------------------------------------------------
 // Startup validation — fail fast with descriptive errors
@@ -75,6 +77,7 @@ export function validateConfig(config: AppServerConfig): void {
           `Page "${pageId}": filter "${filter.key}" has options_source "${filter.options_source}" but no resource handler is defined`,
         );
       }
+      validateMultipleFilter(pageId, filter, errors);
     }
   }
 
@@ -217,6 +220,73 @@ function flattenSections(
     }
   }
   return result;
+}
+
+/**
+ * `multiple` and what goes with it. A filter without `multiple` is checked
+ * only for the fields that need it, so nothing a page declared before is
+ * refused.
+ */
+function validateMultipleFilter(pageId: string, filter: Filter, errors: string[]): void {
+  const at = `Page "${pageId}", filter "${filter.key}"`;
+  const f = filter as unknown as Record<string, unknown>;
+  if (f.multiple !== undefined && typeof f.multiple !== "boolean") {
+    errors.push(`${at}: "multiple" must be true or false`);
+    return;
+  }
+  if (f.multiple !== true) {
+    if (Array.isArray(f.default)) errors.push(`${at}: a list of default values needs "multiple: true"`);
+    if (f.max_selected !== undefined) errors.push(`${at}: "max_selected" needs "multiple: true"`);
+    if (f.presets !== undefined) errors.push(`${at}: "presets" needs "multiple: true"`);
+    return;
+  }
+  if (filter.type !== "dropdown") {
+    errors.push(`${at}: "multiple" is for dropdown filters only (this one is "${String(filter.type)}")`);
+    return;
+  }
+  const { maxSelectedCeiling, maxValueLength, maxEncodedLength } = FILTER_VALUE_LIMITS;
+  if (f.max_selected !== undefined && !(typeof f.max_selected === "number" && Number.isInteger(f.max_selected) && f.max_selected >= 1 && f.max_selected <= maxSelectedCeiling)) {
+    errors.push(`${at}: "max_selected" must be a whole number from 1 to ${maxSelectedCeiling}`);
+  }
+  const max = maxSelectedOf(filter);
+  const options = Array.isArray(filter.options) ? new Set(filter.options) : null;
+  // A set of values the filter may start with or a preset picks: what a
+  // request with them would be refused for is said now instead.
+  const checkValues = (what: string, values: unknown): void => {
+    if (!Array.isArray(values) || values.some((v) => typeof v !== "string")) {
+      errors.push(`${at}: ${what} must be a list of text values`);
+      return;
+    }
+    const list = values as string[];
+    const chosen = new Set(list.filter((v) => v !== ""));
+    if (chosen.size > max) errors.push(`${at}: ${what} has ${chosen.size} values; "max_selected" allows ${max}`);
+    const long = list.find((v) => v.length > maxValueLength);
+    if (long !== undefined) errors.push(`${at}: ${what} has a value longer than ${maxValueLength} characters`);
+    else if (encodeFilterValues(list).length > maxEncodedLength) errors.push(`${at}: ${what} is longer than ${maxEncodedLength.toLocaleString("en-US")} characters together`);
+    if (options) {
+      const unknown = [...chosen].filter((v) => !options.has(v));
+      if (unknown.length > 0) errors.push(`${at}: ${what} has ${unknown.map((v) => `"${v}"`).join(", ")}, not among its options`);
+    }
+  };
+  if (f.default !== undefined) checkValues("default", typeof f.default === "string" ? [f.default] : f.default);
+  if (f.presets !== undefined) {
+    if (!Array.isArray(f.presets)) {
+      errors.push(`${at}: "presets" must be a list of { label, values }`);
+    } else {
+      f.presets.forEach((raw, i) => {
+        const p = raw as { label?: unknown; values?: unknown } | null;
+        if (!p || typeof p !== "object" || typeof p.label !== "string" || p.label.trim() === "") {
+          errors.push(`${at}: preset ${i + 1} needs a "label"`);
+          return;
+        }
+        if (Array.isArray(p.values) && p.values.filter((v) => v !== "").length === 0) {
+          errors.push(`${at}: preset "${p.label}" picks no values`);
+          return;
+        }
+        checkValues(`preset "${p.label}"`, p.values);
+      });
+    }
+  }
 }
 
 function validateActionInputs(
