@@ -490,7 +490,12 @@ export type StatusColor = "green" | "yellow" | "red" | "gray" | "blue";
 export interface PageLink {
   /** Page id (matches PageDefinition.id of the target). */
   page_id: string;
-  /** Filter values keyed by the target page's filter keys. */
+  /**
+   * Filter values keyed by the target page's filter keys. For a filter
+   * declared `multiple`, pass the encoded list:
+   * `encodeFilterValues(["North", "South"])` — one value may be passed as
+   * it is (`"North"`), unless it starts with "[".
+   */
   filters?: Record<string, string>;
   /** Optional row id to pre-select when the target Page opens. */
   selected_row_id?: string;
@@ -519,6 +524,10 @@ export interface Column {
    * Different from `Action.condition` which evaluates against a single
    * row. Columns are page-level so per-row evaluation doesn't make
    * sense; filter-level does.
+   *
+   * On a filter declared `multiple`, clients that support it read the
+   * list: `eq` shows the column when `eq` is among the values picked;
+   * `neq` hides it only when exactly that one value is picked.
    */
   condition?: ActionCondition;
 }
@@ -689,7 +698,35 @@ export interface Filter {
   label?: string;
   options?: string[];
   options_source?: string;
-  default?: string;
+  /**
+   * The value the filter starts with. A list only with `multiple: true`
+   * (`default: ["North", "South"]`); a string is one value.
+   */
+  default?: string | string[];
+  /**
+   * Dropdown only: a person may pick several values. The handler receives
+   * them as ONE canonical string under the filter's key and reads the list
+   * with `filterList(req.filters, key)` (see filterValues.ts):
+   * `""` (All), `"North"` (one value), `'["North","South"]'` (several).
+   * A handler that still compares the string to a single value matches
+   * nothing for two or more values (0 rows, never a wrong total).
+   *
+   * Clients that predate this, or a server without the
+   * `multiValueFilters` capability, show an ordinary single dropdown and
+   * send one plain value, which reads back as a one-value list.
+   */
+  multiple?: boolean;
+  /**
+   * With `multiple`: the most values that may be picked at once, 1–100.
+   * Default 50. A request with more is refused (400).
+   */
+  max_selected?: number;
+  /**
+   * With `multiple`: named shortcuts that pick a set of values in one go,
+   * e.g. `{ label: "Q1", values: ["01", "02", "03"] }`. Shortcuts only:
+   * what is sent is the values, never the preset.
+   */
+  presets?: FilterPreset[];
   /**
    * When true, the filter is treated as always-having-a-value:
    *   - The "All" / empty placeholder is omitted from the dropdown
@@ -712,6 +749,12 @@ export interface Filter {
    * and fall back to the previous one-shot-on-mount fetch — safe.
    */
   options_depends_on?: string[];
+}
+
+/** A named set of values for a `multiple` dropdown. See Filter.presets. */
+export interface FilterPreset {
+  label: string;
+  values: string[];
 }
 
 export interface Action {
@@ -862,7 +905,11 @@ export interface FetchRequest {
   page: number;
   pageSize: number;
   sort?: SortSpec;
-  /** Top-of-page filters (FilterBar dropdowns/text/date inputs). */
+  /**
+   * Top-of-page filters (FilterBar dropdowns/text/date inputs). A filter
+   * declared `multiple` holds one canonical string; read it with
+   * `filterList(filters, key)`.
+   */
   filters?: Record<string, string>;
   /** In-table column filters from per-column header UI. See ColumnFilter. */
   columnFilters?: ColumnFilter[];
@@ -949,7 +996,8 @@ export interface FetchResponse {
 export interface ActionRequest {
   ids: (string | number)[];       // selected row IDs (empty array for global actions)
   params: Record<string, unknown>; // static params from page def + dynamic params from caller
-  filters: Record<string, string>; // current page filters (useful for "export current view")
+  /** Current page filters (useful for "export current view"). A filter declared `multiple` holds one canonical string; read it with `filterList(filters, key)`. */
+  filters: Record<string, string>;
   /**
    * Files uploaded by the caller, keyed by ActionInput.key. Present only
    * when the action declares one or more `type: "file"` inputs and the
@@ -1023,6 +1071,7 @@ export interface FileActionResponse {
 export type ActionResponse = StandardActionResponse | FileActionResponse;
 
 export interface ContextRequest {
+  /** As FetchRequest.filters: read a filter declared `multiple` with `filterList(filters, key)`. */
   filters?: Record<string, string>;
   /** In-table column filters (mirrors FetchRequest.columnFilters). */
   columnFilters?: ColumnFilter[];
