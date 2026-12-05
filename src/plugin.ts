@@ -263,13 +263,23 @@ async function appServerPlugin(
  * How a failed request is answered. A 4xx is the caller's to fix, so its
  * words (and code, when it has one) are sent; a 5xx is ours, so its detail
  * goes to the log and the caller is told only that the handler failed.
+ *
+ * The words are in `error` and again in `message`, beside `statusCode`:
+ * routes that Fastify used to answer itself sent `{ statusCode, code,
+ * error, message }`, and a reader of that shape still finds what it read.
  */
+const HANDLER_FAILED = "Internal server error in app-server handler";
 function sendError(fastify: FastifyInstance) {
   return async (error: Error & { statusCode?: number; code?: unknown }, _request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
     const status = typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500;
     fastify.log.error({ err: error, statusCode: status }, "app-server handler error");
-    if (status >= 500) return reply.code(status).send({ error: "Internal server error in app-server handler" });
-    return reply.code(status).send({ error: error.message, ...(typeof error.code === "string" ? { code: error.code } : {}) });
+    if (status >= 500) return reply.code(status).send({ statusCode: status, error: HANDLER_FAILED, message: HANDLER_FAILED });
+    return reply.code(status).send({
+      statusCode: status,
+      ...(typeof error.code === "string" ? { code: error.code } : {}),
+      error: error.message,
+      message: error.message,
+    });
   };
 }
 
