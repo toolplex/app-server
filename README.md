@@ -217,9 +217,17 @@ await server.register(registerAppPages, {
     maxQueryRows: 1000,     // hard cap per query
     maxResultBytes: 512 * 1024,
     queryTimeoutMs: 15000,
+    maxConcurrentIngests: 4,  // uploads, workbooks and query results loading at once
+    ingestWaitMs: 20000,      // how long one waits for a turn before it is told "busy" (at most 30 s)
+    maxQueuedIngests: 8,      // how many may wait at once (default: twice maxConcurrentIngests)
   },
 });
 ```
+
+When every turn at ingesting is taken, an upload or a workbook build waits
+for one, first come first served, instead of being refused at once; it is
+answered 503 "busy" only when the line is full or its wait runs out.
+`POST /artifacts` and `POST /documents` take JSON bodies up to 16 MB.
 
 Requires `@fastify/multipart` (auto-registered when `files.enabled`). Adds
 `@duckdb/node-api` and `exceljs` as runtime dependencies.
@@ -233,6 +241,8 @@ Requires `@fastify/multipart` (auto-registered when `files.enabled`). Adds
 | `/files/:id/manifest` | GET | Re-fetch a single manifest |
 | `/files/:id/query` | POST | `{ sql }` → read-only query result (capped) |
 | `/files/:id` | DELETE | Remove an upload (idempotent) |
+| `/artifacts` | POST | `{ rows }`, `{ datasets }`, `{ source: { fileId, sql } }` or `{ adopt: { fileId, tableName? } }` → a pinned snapshot |
+| `/documents` | POST | `{ spec }` → a workbook, built or copied and filled |
 
 ### Isolation & safety
 
@@ -316,6 +326,138 @@ the server.
   notes?: string[];      // non-fatal ingestion notes (e.g. inferred-as-text)
 }
 ```
+
+## Saving a query's whole result (`analytics.results`)
+
+A report made from a large query (thousands of rows, up to a million)
+should not carry its rows through the conversation. With
+`analytics.results`, your server runs the query itself, writes the whole
+result to a file in its store, and the report adopts that file. The rows
+never pass through the assistant or ToolPlex: only the query, the column
+names and the counts do.
+
+It is opt-in. A server without it has no `/results` route, and its
+`/analytics/info` and `/capabilities` answer exactly as before.
+
+```typescript
+import pg from "pg";
+import { registerAppPages, postgresCursorResults } from "@toolplex/app-server";
+
+const pool = new pg.Pool({ connectionString: process.env.REPORTING_DB_URL }); // a role that can only read
+
+await server.register(registerAppPages, {
+  // …
+  analytics: {
+    dialect: "postgres",
+    query: runLookup,
+    sqlTools: ["execute_sql"],
+    results: {
+      check: (sql) => guardSql(sql),    // your own SQL guard: a reason to refuse, or null
+      stream: postgresCursorResults(pool),
+      maxRows: 1_000_000,               // default; never more than files.maxIngestRows
+      timeoutMs: 300_000,               // default; the whole result, waiting included
+      tools: ["execute_sql"],           // default: sqlTools
+      keepMinutes: 60,                  // default; how long a result nobody saved is kept
+    },
+  },
+});
+```
+
+**`check` must be your server's real SQL guard**: the same check your SQL
+tools apply to the assistant's queries, deny lists included. Whatever your
+`execute_sql` would refuse, `check` must refuse. Return a reason (it is
+shown to the assistant) or `null`. A check that throws, or answers
+anything else, refuses the query.
+
+**`check` must not add a LIMIT**, or change the query in any other way. A
+result with more than `maxRows` rows is refused, never cut: a list that
+stops at a limit looks complete to whoever opens it.
+
+Before your check runs, the server applies its own: exactly one statement,
+beginning with `SELECT` or `WITH`, with no word in it that writes (`INSERT`,
+`UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`, `DROP`, `ALTER`, `CREATE`, `GRANT`,
+`REVOKE`, `COPY`, `INTO`; inside a string or a quoted name they do not
+count). That is a first check with a plain message, not the boundary. The
+boundary is your check and a transaction that cannot write.
+
+**`stream`** runs one query and yields its result in batches of
+`{ columns?, rows }`. It must read inside a transaction that cannot write,
+stop at `timeoutMs`, and stop when `signal` is aborted. Give the columns
+with the first batch, even when it has no rows. A column's `type`, when
+given, is a DuckDB type name (`BIGINT`, `DECIMAL(12,2)`, `DATE`); leave it
+out when unsure. Ending without an error means every row was handed over.
+
+For Postgres, `postgresCursorResults(pool, { timeoutMs? })` does all of
+that with your own pool (anything with node-postgres's `connect()`,
+`query()` and `release()`; this package does not depend on a Postgres
+client): `BEGIN`, `SET LOCAL transaction_read_only = on`,
+`SET LOCAL statement_timeout`, `DECLARE … NO SCROLL CURSOR`, `FETCH 5000`
+until the rows end, and `ROLLBACK` whatever happened. A statement still
+running when the result is stopped is cancelled over a second connection.
+Values are read as the text Postgres writes, so no date moves by the
+server's own time zone and no figure loses a digit; Postgres types become
+DuckDB types (a `numeric` with no precision is decided by its values).
+
+How a column gets its type: the type the stream declared, applied with a
+`CAST`, so a value that does not fit fails the whole result with the
+column's name; otherwise numbers are numbers, and text that is a plain
+number (no leading zeros, at most fifteen digits before the point, not a
+whole number of twelve digits or more, which is taken for a code) makes a
+column of numbers, by the same rule as rows sent inline; true/false is a
+boolean; a `Date` is a timestamp with time zone; anything else is text.
+
+### Endpoints
+
+| Route | Method | Description |
+|-------|--------|-------------|
+| `/results` | POST | `{ sql, tool }` → waits up to 20 s for the result |
+| `/results/:id?wait=<seconds>` | GET | The same job, after waiting up to `wait` seconds (at most 20) |
+| `/artifacts` | POST | `{ adopt: { fileId, tableName? } }` → the result becomes a report's snapshot |
+
+Answers from both `/results` routes:
+
+```
+200 { status: "done", id, result: { fileId, table, rowCount, columns: [{ name, type }], ms, notes? } }
+202 { status: "running", id, rows }              // rows written so far; ask GET /results/:id
+4xx/5xx { status: "failed", id, error, code? }   // nothing was saved
+```
+
+A refusal before anything runs is `{ error }` with its status: 400 for a
+bad body, a tool not in `tools`, or either check; 413 for a query over
+64 KB; 507 when the volume is under `files.minFreeBytes`; 503 when 16
+results are already running. A job that fails says why: 413 with
+`code: "TOO_MANY_ROWS"` for more rows than `maxRows` ("The query returns
+more than 1,000,000 rows, more than a report can hold. Nothing was saved.
+Narrow it (a period, a region) or aggregate it."), 413 with
+`code: "RESULT_TOO_LARGE"` when the rows would take more disk than the
+volume can spare above its floor (or 4 GB), 408 when the time runs out
+while the query is read, 503 when the server stayed busy for all of it,
+502 when the database stops part-way (its own words go to your server's
+log, not to the answer). Whatever the failure, nothing is left: no file,
+no staged rows.
+
+In order: the built-in check, your `check`, the free-space floor, a turn
+at reading (as many results are read at once as there are turns at
+ingesting; the rest wait their turn rather than being refused), the rows
+written to a staged file as they arrive, then a turn at ingesting and the
+load into a file of one table, `data`.
+
+A result belongs to whoever asked for it: only the same person in the
+same organization can ask about the job. It is not pinned, and it is
+removed `keepMinutes` after it was last used unless a report adopts it.
+`POST /artifacts { adopt: { fileId, tableName } }` pins it where it is and
+renames its table; no row is copied, and it is then kept like any other
+artifact, never removed automatically. Adopting the same result a second
+time makes a copy with a new `fileId` (the answer's manifest says which),
+so that no two artifacts share a file. A composite artifact can copy a
+table from any file the caller can read with
+`datasets: [{ name, fromFile: { fileId, table? } }]`, and a workbook sheet
+can read a result with `source: { fileId, sql? }`.
+
+`/capabilities` says `capabilities.queryResults: true` and
+`limits.maxResultRows`; `/analytics/info` says `analytics_version: 7` and
+`results: { tools, max_rows }`. Jobs are held in the server's memory: a
+restart loses those still running, and asking about one then answers 404.
 
 ## Apps
 
