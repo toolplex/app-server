@@ -10,17 +10,22 @@ import type {
 } from "../types.js";
 import { validateActionResponse } from "../validation.js";
 import { readUserHeaders } from "../user.js";
+import { multiValueKeys, normalizeFilterBag, type MultiValueKeys } from "../filterValues.js";
 
 interface JsonActionBody {
   ids?: (string | number)[];
   params?: Record<string, unknown>;
-  filters?: Record<string, string>;
+  /** A key declared `multiple` may also be sent as a list. */
+  filters?: Record<string, string | string[]>;
 }
 
 export function registerActionRoutes(
   fastify: FastifyInstance,
   config: AppServerConfig,
 ): void {
+  // Filter keys declared `multiple`: checked and made canonical, whichever
+  // way the body came (a list in JSON is encoded).
+  const multiKeys = multiValueKeys(config.pages);
   fastify.post<{
     Params: { action: string };
     Body: unknown;
@@ -41,7 +46,7 @@ export function registerActionRoutes(
     let files: Record<string, UploadedFile[]> | undefined;
 
     if (isMultipart) {
-      const parsed = await parseMultipart(request);
+      const parsed = await parseMultipart(request, multiKeys);
       ids = parsed.ids;
       params = parsed.params;
       filters = parsed.filters;
@@ -50,7 +55,7 @@ export function registerActionRoutes(
       const body = (request.body as JsonActionBody) ?? {};
       ids = Array.isArray(body.ids) ? body.ids : [];
       params = body.params ?? {};
-      filters = body.filters ?? {};
+      filters = normalizeFilterBag(body.filters ?? {}, multiKeys);
     }
 
     const user = readUserHeaders(request);
@@ -150,7 +155,7 @@ function sendFileResponse(
  * top-level parts (so the browser/native picker integrates cleanly) while
  * still carrying the structured ids/filters that JSON actions use.
  */
-async function parseMultipart(request: FastifyRequest): Promise<{
+async function parseMultipart(request: FastifyRequest, multiKeys: MultiValueKeys): Promise<{
   ids: (string | number)[];
   params: Record<string, unknown>;
   filters: Record<string, string>;
@@ -193,8 +198,14 @@ async function parseMultipart(request: FastifyRequest): Promise<{
         ids = parseJsonArray(value, []) as (string | number)[];
       } else if (fieldname === "_filters") {
         const parsed = parseJsonObject(value);
-        filters = Object.fromEntries(
-          Object.entries(parsed).map(([k, v]) => [k, String(v)]),
+        // A key declared `multiple` may hold a list, which String() would
+        // run together ("North,South"); it is encoded instead. Every other
+        // key is made text as before.
+        filters = normalizeFilterBag(
+          Object.fromEntries(
+            Object.entries(parsed).map(([k, v]) => [k, multiKeys.has(k) && Array.isArray(v) ? v : String(v)]),
+          ),
+          multiKeys,
         );
       } else if (fieldname === "_params") {
         const parsed = parseJsonObject(value);

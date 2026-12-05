@@ -19,6 +19,7 @@ import type { AppServerConfig, ColumnFilter, FetchRequest, ResourceDefinition } 
 import { readUserHeaders, readOrgHeader } from "../user.js";
 import { FileStore, FileStoreError, type Requester } from "../files/store.js";
 import { validateFetchResponse } from "../validation.js";
+import { multiValueKeys, normalizeFilterBag } from "../filterValues.js";
 
 const CHUNK = 100_000;
 /** The only row limit is the store's own ceiling; a page that exceeds it is a page design problem the reading can explain. */
@@ -136,6 +137,11 @@ function readProjection(raw: unknown): Record<string, Set<string>> {
 }
 
 export function registerSnapshotRoutes(fastify: FastifyInstance, config: AppServerConfig, store: FileStore): void {
+  // Filter keys declared `multiple`: checked and made canonical (a list in
+  // the body is encoded) before any handler sees them, as on /data.
+  const multiKeys = multiValueKeys(config.pages);
+  const readFilters = (raw: unknown): Record<string, string> | undefined =>
+    raw && typeof raw === "object" ? normalizeFilterBag(raw as Record<string, unknown>, multiKeys) : undefined;
   /**
    * POST /snapshots/query — one read-only SQL statement across a page's album.
    * ToolPlex resolves which files make up the album (newest first) and gates
@@ -162,7 +168,7 @@ export function registerSnapshotRoutes(fastify: FastifyInstance, config: AppServ
    * ToolPlex asks before photographing a page an alert wants to watch, so a
    * table of millions is refused with a reason instead of pulled in full.
    */
-  fastify.post<{ Body: { pageId?: string; filters?: Record<string, string>; columnFilters?: Record<string, ColumnFilter[]>; resources?: string[] } }>("/snapshots/estimate", async (request, reply) => {
+  fastify.post<{ Body: { pageId?: string; filters?: Record<string, string | string[]>; columnFilters?: Record<string, ColumnFilter[]>; resources?: string[] } }>("/snapshots/estimate", async (request, reply) => {
     const body = request.body ?? {};
     const pageId = typeof body.pageId === "string" ? body.pageId : "";
     const page = config.pages[pageId];
@@ -170,7 +176,7 @@ export function registerSnapshotRoutes(fastify: FastifyInstance, config: AppServ
     const user = readUserHeaders(request);
     const wanted = Array.isArray(body.resources) && body.resources.length > 0 ? body.resources : pageResources(config, pageId);
     const resources = wanted.filter((r) => Object.hasOwn(config.resources, r) && config.resources[r]);
-    const filters = body.filters && typeof body.filters === "object" ? body.filters : undefined;
+    const filters = readFilters(body.filters);
     const columnFilters = readColumnFilters(body.columnFilters);
     const totals: Record<string, number | null> = {};
     for (const resource of resources) {
@@ -186,7 +192,7 @@ export function registerSnapshotRoutes(fastify: FastifyInstance, config: AppServ
 
   fastify.post<{
     Body: {
-      pageId?: string; filters?: Record<string, string>; columnFilters?: Record<string, ColumnFilter[]>; resources?: string[];
+      pageId?: string; filters?: Record<string, string | string[]>; columnFilters?: Record<string, ColumnFilter[]>; resources?: string[];
       /** Per resource, the columns to keep. Absent: every column. The row key columns must be among them; the caller knows which those are. */
       columns?: Record<string, string[]>;
       maxRows?: number; previousFileId?: string;
@@ -202,7 +208,7 @@ export function registerSnapshotRoutes(fastify: FastifyInstance, config: AppServ
     const resources = wanted.filter((r) => Object.hasOwn(config.resources, r) && config.resources[r]);
     if (resources.length === 0) return reply.code(400).send({ error: "This page reads no resources." });
     const maxRows = Math.min(HARD_MAX_ROWS, Math.max(1, Number(body.maxRows) || HARD_MAX_ROWS));
-    const filters = body.filters && typeof body.filters === "object" ? body.filters : undefined;
+    const filters = readFilters(body.filters);
     const columnFilters = readColumnFilters(body.columnFilters);
     const projection = readProjection(body.columns);
 
