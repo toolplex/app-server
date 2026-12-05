@@ -94,7 +94,7 @@ function classify(sql: string): string {
 }
 
 /** The text with each comment replaced by a space. */
-function stripComments(sql: string): string {
+export function stripComments(sql: string): string {
   const kinds = classify(sql);
   let out = "";
   for (let i = 0; i < sql.length; i++) {
@@ -140,6 +140,42 @@ export function validateReadOnlySql(raw: string): SqlGuardResult {
     };
   }
 
+  return { ok: true };
+}
+
+/**
+ * Words that write, or that make a SELECT write (SELECT … INTO makes a
+ * table; FOR UPDATE locks rows), wherever they stand as code. Words such
+ * as these inside a string or a quoted name are not code and do not count.
+ */
+const WRITING_WORDS = /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|COPY|INTO)\b/i;
+
+/**
+ * The built-in check of a query whose whole result is saved to a file
+ * (POST /results), run before the organization's own check: exactly one
+ * statement, which begins with SELECT or WITH and has no word in it that
+ * writes. A first check with a plain message, as above, not the boundary:
+ * that is the organization's own check and a transaction that cannot write.
+ */
+export function validateResultSql(raw: string): SqlGuardResult {
+  if (typeof raw !== "string" || raw.trim().length === 0) return { ok: false, error: "Query is empty." };
+  const sql = stripComments(raw).trim();
+  if (sql.length === 0) return { ok: false, error: "Query is empty (only comments)." };
+  if (splitStatements(sql).filter((st) => st.trim().length > 0).length > 1) {
+    return { ok: false, error: "Only a single SQL statement is allowed. Remove the extra statement(s) and the ';' separator." };
+  }
+  const firstWord = sql.replace(/^[(\s]+/, "").split(/[\s(]/, 1)[0]?.toUpperCase() ?? "";
+  if (firstWord !== "SELECT" && firstWord !== "WITH") {
+    return { ok: false, error: "A query whose result is saved must be one SELECT (or WITH … SELECT)." };
+  }
+  // Only the characters that are code: strings and quoted names become spaces.
+  const kinds = classify(sql);
+  let code = "";
+  for (let i = 0; i < sql.length; i++) code += kinds[i] === "c" ? sql[i] : " ";
+  const writes = WRITING_WORDS.exec(code);
+  if (writes) {
+    return { ok: false, error: `A query whose result is saved must change nothing; this one has ${writes[1].toUpperCase()} in it.` };
+  }
   return { ok: true };
 }
 

@@ -11,10 +11,13 @@ import { createWriteStream } from "node:fs";
 
 export class FileStoreError extends Error {
   statusCode: number;
-  constructor(statusCode: number, message: string) {
+  /** A word a program can act on, for the few refusals that have one (TOO_MANY_ROWS). */
+  code?: string;
+  constructor(statusCode: number, message: string, code?: string) {
     super(message);
     this.name = "FileStoreError";
     this.statusCode = statusCode;
+    if (code) this.code = code;
   }
 }
 

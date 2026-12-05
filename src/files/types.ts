@@ -14,6 +14,9 @@
 // upload's data. See store.ts for the sandbox config.
 // ---------------------------------------------------------------------------
 
+/** The most rows a file in the store may hold unless files.maxIngestRows says otherwise. */
+export const DEFAULT_MAX_INGEST_ROWS = 2_000_000;
+
 export interface FilesConfig {
   /**
    * On unless set to false. File handling is part of what an app server is —

@@ -10,6 +10,10 @@
 //   POST /analytics/latest    { table, columns } → the latest row by a date, or by a year and a month,
 //                             and where the complete data ends when the client says (completeThrough)
 //
+// With `results` configured, a query's whole result can also be saved to a
+// file on this server (POST /results, see ./results.ts); /analytics/info
+// then says so (analytics_version 7, `results`).
+//
 // Every route is read-only. Identifiers are only ever taken from the live
 // schema, never from the request, and values are bound as parameters, so a
 // request cannot inject SQL. A lookup that fails answers "the lookup failed"
@@ -17,8 +21,87 @@
 // A server that does not configure `analytics`
 // has none of these routes and the engine records its checks as not run.
 import type { FastifyInstance } from "fastify";
+import { DEFAULT_MAX_INGEST_ROWS } from "../files/types.js";
 
 export type AnalyticsDialect = "sqlite" | "postgres";
+
+/** A column of a query's result. `type`, when given, is a DuckDB type name ("BIGINT", "DECIMAL(12,2)", "DATE"). */
+export interface ResultColumn {
+  name: string;
+  type?: string;
+}
+
+/** One batch of a query's result. The columns come with the first batch, even when it has no rows. */
+export interface ResultBatch {
+  columns?: ResultColumn[];
+  rows: Record<string, unknown>[];
+}
+
+/**
+ * Run one query and hand its whole result over a batch at a time. It must
+ * read inside a transaction that cannot write and stop at `timeoutMs`, and
+ * stop when `signal` is aborted. Ending without an error means every row
+ * was handed over. See postgresCursorResults for Postgres.
+ */
+export type ResultStream = (
+  sql: string,
+  options: { batchRows: number; timeoutMs: number; signal: AbortSignal },
+) => AsyncIterable<ResultBatch>;
+
+/**
+ * Saving a query's whole result to a file on this server, for a report to
+ * point at (POST /results): the rows never pass through the conversation,
+ * the assistant or ToolPlex. Opt-in; a server without it has no such route.
+ */
+export interface AnalyticsResultsConfig {
+  /**
+   * The organization's OWN SQL guard: the same check its SQL tools apply,
+   * deny lists included. Return a reason to refuse the query, or null to let
+   * it run. It must not add a LIMIT or otherwise change the query: a result
+   * that is too large is refused here, never cut.
+   */
+  check: (sql: string) => string | null | undefined | Promise<string | null | undefined>;
+  /** Runs the query and yields its rows in batches (see ResultStream). */
+  stream: ResultStream;
+  /** The most rows a result may have; one with more is refused. Default 1,000,000, and never more than files.maxIngestRows. */
+  maxRows?: number;
+  /** How long a result may take in all, waiting included, in ms. Default 300000. */
+  timeoutMs?: number;
+  /** The tools whose queries may be saved this way. Default: sqlTools. */
+  tools?: string[];
+  /** How long a result that was not saved as a report is kept after it was last used, in minutes. Default 60. */
+  keepMinutes?: number;
+}
+
+/** analytics.results with its defaults applied. */
+export interface ResolvedResults {
+  tools: string[];
+  maxRows: number;
+  timeoutMs: number;
+  keepMinutes: number;
+}
+
+export const DEFAULT_RESULT_MAX_ROWS = 1_000_000;
+
+/**
+ * analytics.results with its defaults, or null when it is not configured
+ * (or the file store, which holds the results, is turned off).
+ */
+export function resolveResults(
+  analytics: AnalyticsConfig | undefined,
+  files: { enabled?: boolean; maxIngestRows?: number } | undefined,
+): ResolvedResults | null {
+  const r = analytics?.results;
+  if (!r || files?.enabled === false) return null;
+  const fileCap = files?.maxIngestRows ?? DEFAULT_MAX_INGEST_ROWS;
+  const tools = (Array.isArray(r.tools) ? r.tools : (analytics?.sqlTools ?? [])).filter((t): t is string => typeof t === "string" && t.length > 0);
+  return {
+    tools: [...new Set(tools)],
+    maxRows: Math.max(1, Math.floor(Math.min(r.maxRows ?? DEFAULT_RESULT_MAX_ROWS, fileCap))),
+    timeoutMs: Math.max(1000, Math.floor(r.timeoutMs ?? 300_000)),
+    keepMinutes: Math.max(1, r.keepMinutes ?? 60),
+  };
+}
 
 export interface AnalyticsConfig {
   dialect: AnalyticsDialect;
@@ -69,6 +152,8 @@ export interface AnalyticsConfig {
    * (`in_reference`) and offers no closest values, which would read as "you mistyped it".
    */
   valueReferences?: Array<{ column: string; table: string; refColumn?: string }>;
+  /** Saving a query's whole result to a file here, for reports (see AnalyticsResultsConfig). Off when absent. */
+  results?: AnalyticsResultsConfig;
 }
 
 export interface CompleteThrough { through: string; rule?: string }
@@ -79,6 +164,8 @@ export interface AnalyticsTable { name: string; kind: "table" | "view"; columns:
 export interface JoinSide { table?: string; columns?: unknown[] }
 
 export const ANALYTICS_VERSION = 6;
+/** What a server with analytics.results says it is: 6 and saving whole results (POST /results). */
+export const ANALYTICS_RESULTS_VERSION = 7;
 const SCHEMA_TTL_MS = 10 * 60_000;
 const MAX_VALUES = 20;
 const MAX_CLOSEST_LOOKUPS = 8;
@@ -569,8 +656,11 @@ function longestToken(v: string): string | null {
 }
 
 /** Routes under /analytics, inside the plugin's auth scope. */
-export function registerAnalyticsRoutes(app: FastifyInstance, deps: AnalyticsConfig): void {
+export function registerAnalyticsRoutes(app: FastifyInstance, deps: AnalyticsConfig, opts: { results?: ResolvedResults | null } = {}): void {
   const analytics = createAnalytics(deps);
+  // Version 7 and `results` only where results are saved: everything else answers as it did.
+  const results = opts.results ?? null;
+  const version = results ? ANALYTICS_RESULTS_VERSION : ANALYTICS_VERSION;
   const stopWarming = analytics.startWarming();
   app.addHook("onClose", async () => stopWarming());
   const guard = async <T>(reply: { code: (n: number) => { send: (b: unknown) => unknown } }, run: () => Promise<T>) => {
@@ -585,9 +675,14 @@ export function registerAnalyticsRoutes(app: FastifyInstance, deps: AnalyticsCon
       return reply.code(500).send({ error: /time ?out|timed out|cancel|interrupt/i.test(message) ? "the lookup timed out" : "the lookup failed" });
     }
   };
-  app.get("/analytics/info", async () => ({ analytics_version: ANALYTICS_VERSION, dialect: deps.dialect, sql_tools: deps.sqlTools ?? [] }));
+  app.get("/analytics/info", async () => ({
+    analytics_version: version,
+    dialect: deps.dialect,
+    sql_tools: deps.sqlTools ?? [],
+    ...(results ? { results: { tools: results.tools, max_rows: results.maxRows } } : {}),
+  }));
   app.get("/analytics/schema", async (_req, reply) =>
-    guard(reply, async () => ({ analytics_version: ANALYTICS_VERSION, dialect: deps.dialect, tables: await analytics.schema() })));
+    guard(reply, async () => ({ analytics_version: version, dialect: deps.dialect, tables: await analytics.schema() })));
   app.post<{ Body: { table?: string; column?: string; values?: unknown[]; limit?: number } }>("/analytics/distinct", async (req, reply) =>
     guard(reply, () => analytics.distinct(req.body ?? {})));
   app.post<{ Body: { left?: JoinSide; right?: JoinSide } }>("/analytics/repeats", async (req, reply) =>

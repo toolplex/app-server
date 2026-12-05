@@ -2,9 +2,11 @@
 
 export { registerAppPages } from "./plugin.js";
 export { createAnalytics } from "./analytics/lookups.js";
+export { postgresCursorResults } from "./analytics/postgresResults.js";
+export type { PgLikePool, PgLikeClient, PgLikeField } from "./analytics/postgresResults.js";
 export { appRecords } from "./apps/records/resource.js";
 export type { AppRecordsOptions } from "./apps/records/kinds.js";
-export type { AnalyticsConfig, AnalyticsDialect, AnalyticsTable, AnalyticsColumn, CompleteThrough } from "./analytics/lookups.js";
+export type { AnalyticsConfig, AnalyticsDialect, AnalyticsTable, AnalyticsColumn, CompleteThrough, AnalyticsResultsConfig, ResultBatch, ResultColumn, ResultStream } from "./analytics/lookups.js";
 
 // In-memory column filter helper for handlers that work with JS arrays
 // (dev/demo data sources). DB-backed handlers should translate

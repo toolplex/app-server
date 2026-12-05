@@ -97,6 +97,7 @@ export function validateConfig(config: AppServerConfig): void {
   }
   validateApps(config, errors);
   validateAppRecords(config, errors);
+  validateResults(config, errors);
 
   if (errors.length > 0) {
     throw new Error(
@@ -155,6 +156,33 @@ export function validateActionResponse(
       action,
       'action handler must return "affected" as a number',
     );
+  }
+}
+
+/** analytics.results: what it must have, checked as the server starts rather than on the first result. */
+function validateResults(config: AppServerConfig, errors: string[]): void {
+  const results = config.analytics?.results as unknown;
+  if (results === undefined) return;
+  if (!results || typeof results !== "object") {
+    errors.push("analytics.results must be an object");
+    return;
+  }
+  const r = results as Record<string, unknown>;
+  if (typeof r.check !== "function") {
+    errors.push("analytics.results.check must be a function: the organization's own SQL guard (deny lists included), returning a reason to refuse or null");
+  }
+  if (typeof r.stream !== "function") {
+    errors.push("analytics.results.stream must be a function that yields the query's rows in batches (see postgresCursorResults)");
+  }
+  for (const key of ["maxRows", "timeoutMs", "keepMinutes"]) {
+    const v = r[key];
+    if (v !== undefined && !(typeof v === "number" && Number.isFinite(v) && v > 0)) errors.push(`analytics.results.${key} must be a positive number`);
+  }
+  if (r.tools !== undefined && (!Array.isArray(r.tools) || r.tools.some((t) => typeof t !== "string"))) {
+    errors.push("analytics.results.tools must be a list of tool names");
+  }
+  if (config.files?.enabled === false) {
+    errors.push("analytics.results keeps each result in the file store, which files: { enabled: false } turns off");
   }
 }
 

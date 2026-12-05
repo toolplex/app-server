@@ -455,7 +455,7 @@ export function registerFileRoutes(
   // plugin-level handler (500). Scoped to this encapsulated route context.
   fastify.setErrorHandler((error: Error & { statusCode?: number }, _req, reply: FastifyReply) => {
     if (error instanceof FileStoreError) {
-      return reply.code(error.statusCode).send({ error: error.message });
+      return reply.code(error.statusCode).send({ error: error.message, ...(error.code ? { code: error.code } : {}) });
     }
     fastify.log.error({ err: error }, "app-server file route error");
     const status = error.statusCode ?? 500;
@@ -474,7 +474,7 @@ function uploadIdOf(request: FastifyRequest): string | undefined {
   return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
-function requesterOf(request: FastifyRequest): Requester {
+export function requesterOf(request: FastifyRequest): Requester {
   const user = readUserHeaders(request);
   // Org read independently of user identity (see readOrgHeader): step 1 of
   // the fail-closed sequence — once every caller verifiably carries org,

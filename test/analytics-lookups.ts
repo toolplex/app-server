@@ -198,3 +198,68 @@ await slow.register(registerAppPages, { authToken: "t", pages: {}, resources: {}
   analytics: { ...cfg, query: async () => { throw new Error("canceling statement due to statement timeout"); } } });
 assert.deepEqual((await slow.inject({ method: "GET", url: "/analytics/schema", headers: { authorization: "Bearer t" } })).json(), { error: "the lookup timed out" });
 console.log("ok: denied views, unique keys, plain errors");
+
+// Saving whole results (analytics.results): analytics_version 7, `results` in the info, the
+// capability and its limit, and POST /results, only when configured. Without it, nothing changes.
+{
+  const { mkdtemp, rm } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { resolveResults } = await import("../src/analytics/lookups.js");
+  const filesDir = await mkdtemp(join(process.cwd(), ".tp-test-analytics-results-"));
+  const stream = async function* () {
+    yield { columns: [{ name: "n", type: "BIGINT" }], rows: [{ n: 1 }, { n: 2 }] };
+  };
+  try {
+    const saving = Fastify();
+    await saving.register(registerAppPages, {
+      authToken: "t", pages: {}, resources: {}, actions: {}, isolateQueries: false,
+      files: { dir: join(filesDir, "a"), minFreeBytes: 0, maxIngestRows: 500_000 },
+      analytics: { ...cfg, results: { check: () => null, stream } },
+    });
+    assert.deepEqual((await saving.inject({ url: "/analytics/info", headers: h })).json(), {
+      analytics_version: 7, dialect: "sqlite", sql_tools: ["execute_sql", "generate_from_sql"],
+      results: { tools: ["execute_sql", "generate_from_sql"], max_rows: 500_000 },
+    });
+    assert.equal((await saving.inject({ url: "/analytics/schema", headers: h })).json().analytics_version, 7);
+    const caps = (await saving.inject({ url: "/capabilities", headers: h })).json();
+    assert.equal(caps.capabilities.queryResults, true);
+    assert.equal(caps.limits.maxResultRows, 500_000);
+    const saved = await saving.inject({ method: "POST", url: "/results", headers: h, payload: { sql: "SELECT n FROM numbers", tool: "execute_sql" } });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().result.rowCount, 2);
+    assert.equal((await saving.inject({ method: "POST", url: "/results", payload: { sql: "SELECT 1", tool: "execute_sql" } })).statusCode, 401, "behind the bearer token");
+    await saving.close();
+
+    // the file store on, results not configured: nothing about them is said or served
+    const plain = Fastify();
+    await plain.register(registerAppPages, { authToken: "t", pages: {}, resources: {}, actions: {}, isolateQueries: false, files: { dir: join(filesDir, "b"), minFreeBytes: 0 }, analytics: cfg });
+    assert.deepEqual((await plain.inject({ url: "/analytics/info", headers: h })).json(), { analytics_version: 6, dialect: "sqlite", sql_tools: ["execute_sql", "generate_from_sql"] });
+    const plainCaps = (await plain.inject({ url: "/capabilities", headers: h })).json();
+    assert.equal("queryResults" in plainCaps.capabilities, false);
+    assert.equal("maxResultRows" in plainCaps.limits, false);
+    assert.equal((await plain.inject({ method: "POST", url: "/results", headers: h, payload: { sql: "SELECT 1", tool: "execute_sql" } })).statusCode, 404);
+    await plain.close();
+
+    // defaults, its own tools, and never more rows than a file may hold
+    assert.deepEqual(resolveResults({ ...cfg, results: { check: () => null, stream } }, undefined), { tools: ["execute_sql", "generate_from_sql"], maxRows: 1_000_000, timeoutMs: 300_000, keepMinutes: 60 });
+    assert.deepEqual(resolveResults({ ...cfg, results: { check: () => null, stream, tools: ["run_query"], maxRows: 5_000_000, timeoutMs: 60_000, keepMinutes: 15 } }, { maxIngestRows: 3_000_000 }), { tools: ["run_query"], maxRows: 3_000_000, timeoutMs: 60_000, keepMinutes: 15 });
+    assert.equal(resolveResults(cfg, undefined), null);
+    assert.equal(resolveResults({ ...cfg, results: { check: () => null, stream } }, { enabled: false }), null);
+
+    // what it must have is checked as the server starts
+    const refusedAtStart = async (analytics: unknown, files: unknown, why: RegExp) => {
+      const s = Fastify();
+      await assert.rejects(async () => {
+        await s.register(registerAppPages, { authToken: "t", pages: {}, resources: {}, actions: {}, isolateQueries: false, files: files as never, analytics: analytics as never });
+      }, why);
+      await s.close().catch(() => {});
+    };
+    await refusedAtStart({ ...cfg, results: { check: () => null, stream } }, { enabled: false }, /analytics\.results keeps each result in the file store/);
+    await refusedAtStart({ ...cfg, results: { stream } }, { dir: join(filesDir, "c") }, /analytics\.results\.check must be a function: the organization's own SQL guard/);
+    await refusedAtStart({ ...cfg, results: { check: () => null } }, { dir: join(filesDir, "c") }, /analytics\.results\.stream must be a function/);
+    await refusedAtStart({ ...cfg, results: { check: () => null, stream, maxRows: -1 } }, { dir: join(filesDir, "c") }, /analytics\.results\.maxRows must be a positive number/);
+  } finally {
+    await rm(filesDir, { recursive: true, force: true });
+  }
+  console.log("ok: whole results only when configured");
+}

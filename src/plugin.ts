@@ -8,7 +8,7 @@ import { registerDataRoutes } from "./routes/data.js";
 import { registerActionRoutes } from "./routes/actions.js";
 import { aggregateContext, registerContextRoutes } from "./routes/context.js";
 import { registerDownloadRoutes } from "./routes/download.js";
-import { registerAnalyticsRoutes } from "./analytics/lookups.js";
+import { registerAnalyticsRoutes, resolveResults } from "./analytics/lookups.js";
 import { appRecordsOf, bindAppRecords, checkQueryPages, recordSourcesByPage, withRecordFreshness, type RunningRecords } from "./apps/records/resource.js";
 import { isRecordsQuery } from "./apps/records/kinds.js";
 import { registerAppRoutes } from "./routes/apps.js";
@@ -119,8 +119,12 @@ async function appServerPlugin(
   registerActionRoutes(fastify, config);
   registerContextRoutes(fastify, config);
   registerDownloadRoutes(fastify, config);
+  // Saving a query's whole result to a file (POST /results) — only when the
+  // host configured analytics.results; null otherwise, and then nothing
+  // about it is said or served.
+  const results = resolveResults(config.analytics, config.files);
   // Analytics lookups for the ToolPlex analytics engine — only when the host configured them.
-  if (config.analytics) registerAnalyticsRoutes(fastify, config.analytics);
+  if (config.analytics) registerAnalyticsRoutes(fastify, config.analytics, { results });
   // Apps — the catalogue is served even when empty, so ToolPlex can tell
   // "no apps" from "a server that predates apps" (which 404s).
   // The file store, once created below. Apps reach chat attachments through it.
@@ -171,6 +175,8 @@ async function appServerPlugin(
     analytics: !!config.analytics,
     /** GET /apps — this server declares at least one app. */
     apps: Object.keys(config.apps ?? {}).length > 0,
+    /** POST /results — a query's whole result saved to a file here, for a report to adopt (analytics.results). */
+    ...(results ? { queryResults: true } : {}),
   };
   fastify.get("/capabilities", async () => ({
     version: PKG_VERSION,
@@ -187,6 +193,8 @@ async function appServerPlugin(
             maxUploadBytes: storeForStats.config.maxUploadBytes,
             maxIngestRows: storeForStats.config.maxIngestRows,
             maxQueryRows: storeForStats.config.maxQueryRows,
+            // The most rows a saved query result may have; one with more is refused.
+            ...(results ? { maxResultRows: results.maxRows } : {}),
           },
         }
       : {}),
@@ -209,13 +217,23 @@ async function appServerPlugin(
     });
     await store.init();
     storeForStats = store;
+    // Query results are files in this store, so they live in its scope.
+    let runner: import("./analytics/results.js").ResultRunner | null = null;
+    let registerResults: typeof import("./routes/results.js").registerResultRoutes | null = null;
+    if (results && config.analytics?.results) {
+      const [{ ResultRunner }, { registerResultRoutes }] = await Promise.all([import("./analytics/results.js"), import("./routes/results.js")]);
+      runner = new ResultRunner(store, config.analytics.results, results, (level, message) => fastify.log[level](message));
+      registerResults = registerResultRoutes;
+    }
     await fastify.register(async (filesScope) => {
       registerFileRoutes(filesScope, config, store);
       // Page snapshots for ToolPlex alerts (whole page → one pinned file).
       registerSnapshotRoutes(filesScope, config, store);
+      if (runner && registerResults) registerResults(filesScope, runner);
     });
     store.startCleanup((msg) => fastify.log.info(msg));
     fastify.addHook("onClose", async () => {
+      await runner?.close();
       store.stopCleanup();
       await store.close();
     });

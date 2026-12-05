@@ -7,13 +7,14 @@ import { basename, extname, isAbsolute, join, relative, resolve as resolvePath }
 import { DuckDBInstance, type DuckDBConnection } from "@duckdb/node-api";
 import ExcelJS from "exceljs";
 
-import type {
-  FileColumn,
-  FileManifest,
-  FileQueryResult,
-  FilesConfig,
-  FileTableManifest,
-  ResolvedFilesConfig,
+import {
+  DEFAULT_MAX_INGEST_ROWS,
+  type FileColumn,
+  type FileManifest,
+  type FileQueryResult,
+  type FilesConfig,
+  type FileTableManifest,
+  type ResolvedFilesConfig,
 } from "./types.js";
 import { validateReadOnlySql } from "./sqlGuard.js";
 import { FileStoreError, SQL_TYPE_NAME, fitBytes, isPlainNumberText, lineWriter, normalizeRow, normalizeValue, sqlString, stripNulls, withTimeout } from "./values.js";
@@ -84,7 +85,7 @@ const DEFAULTS = {
   minFreeBytes: 2 * 1024 * 1024 * 1024,
   manifestSampleRows: 5,
   maxConcurrentIngests: 4,
-  maxIngestRows: 2_000_000,
+  maxIngestRows: DEFAULT_MAX_INGEST_ROWS,
 };
 
 // An xlsx rendition is built in memory by ExcelJS, so it is capped; the CSV
@@ -1441,11 +1442,11 @@ export class FileStore {
         counted: false,
         signal: opts.signal,
       });
-      const storage = await this.storage();
-      if (storage.freeBytes !== null && storage.freeBytes < this.cfg.minFreeBytes) {
+      const free = await this.freeBytes();
+      if (free !== null && free < this.cfg.minFreeBytes) {
         throw new FileStoreError(
           507,
-          `The app server has ${(storage.freeBytes / 1e9).toFixed(1)} GB free, under its ${(this.cfg.minFreeBytes / 1e9).toFixed(1)} GB floor. Free space or raise the floor before new snapshots can be taken.`,
+          `The app server has ${(free / 1e9).toFixed(1)} GB free, under its ${(this.cfg.minFreeBytes / 1e9).toFixed(1)} GB floor. Free space or raise the floor before new snapshots can be taken.`,
         );
       }
       let table: FileTableManifest;
@@ -1555,9 +1556,9 @@ export class FileStore {
     let uploadPath = record.uploadPath;
     const copy = record.pinned === true;
     if (copy) {
-      const storage = await this.storage();
-      if (storage.freeBytes !== null && storage.freeBytes < this.cfg.minFreeBytes) {
-        throw new FileStoreError(507, `The app server has ${(storage.freeBytes / 1e9).toFixed(1)} GB free, under its ${(this.cfg.minFreeBytes / 1e9).toFixed(1)} GB floor. Free space or raise the floor before new snapshots can be taken.`);
+      const free = await this.freeBytes();
+      if (free !== null && free < this.cfg.minFreeBytes) {
+        throw new FileStoreError(507, `The app server has ${(free / 1e9).toFixed(1)} GB free, under its ${(this.cfg.minFreeBytes / 1e9).toFixed(1)} GB floor. Free space or raise the floor before new snapshots can be taken.`);
       }
       targetId = randomUUID();
       dbPath = join(this.cfg.dir, `${targetId}.duckdb`);
@@ -2057,6 +2058,16 @@ export class FileStore {
       /* unsupported platform */
     }
     return { fileBytes, pinnedBytes, freeBytes, minFreeBytes: this.cfg.minFreeBytes };
+  }
+
+  /** What the store's volume has free, in bytes (null where the platform cannot say): one call, no reading of records. */
+  async freeBytes(): Promise<number | null> {
+    try {
+      const fs = await statfs(this.cfg.dir);
+      return Number(fs.bavail) * Number(fs.bsize);
+    } catch {
+      return null;
+    }
   }
 
   /**
