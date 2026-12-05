@@ -368,7 +368,7 @@ try {
     const notRun = await t.post("SELECT a FROM t");
     assert.equal(notRun.statusCode, 503, notRun.body);
     assert.equal(notRun.json().code, "BUSY");
-    assert.match(notRun.json().error, /the query was not run/);
+    assert.equal(notRun.json().error, "The server was busy with other results for the 0.4 s a result may take, so the query was not run. Try again in a moment.");
     assert.equal(seen.sql.length, 0);
     reading();
     // every turn at ingesting taken: the query runs, its result cannot be saved in time

@@ -191,20 +191,23 @@ export class ResultRunner {
     const { signal } = job.controller;
     const deadline = job.startedAt + this.limits.timeoutMs;
     const seconds = `${Math.round(this.limits.timeoutMs / 100) / 10} s`;
+    // The query never ran: said the same way whichever ends the wait first,
+    // the job's own time or the wait for a turn at reading.
+    const notRun = `The server was busy with other results for the ${seconds} a result may take, so the query was not run. Try again in a moment.`;
     const timer = setTimeout(() => {
       job.controller.abort(
         job.phase === "reading"
           ? new FileStoreError(408, `The query took longer than ${seconds}, so nothing was saved. ${narrowOrAggregate}`)
           : job.phase === "saving"
             ? afterRun()
-            : new FileStoreError(503, `The server was busy for the ${seconds} a result may take, so the query was not run. Try again in a moment.`, "BUSY"),
+            : new FileStoreError(503, notRun, "BUSY"),
       );
     }, this.limits.timeoutMs);
     let staged: string | null = null;
     try {
       const releaseTurn = await this.turns.acquire({
         maxWaitMs: Math.max(0, deadline - Date.now()),
-        busy: `The server was busy with other results for the ${seconds} a result may take, so nothing was saved. Try again in a moment.`,
+        busy: notRun,
         counted: false,
         signal,
       });
