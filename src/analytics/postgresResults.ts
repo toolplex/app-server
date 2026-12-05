@@ -13,6 +13,12 @@
 // and nothing the query does can be kept. Nothing is read ahead: the next
 // batch is fetched when the one before it has been written.
 //
+// The cursor is declared by the extended protocol, which runs one statement
+// whatever the text says, and the text is checked to be one SELECT before
+// that. The connection is closed afterwards, never handed back to the pool:
+// what a query can leave on a connection outside its transaction (an
+// advisory lock taken with pg_advisory_lock, for one) goes with it.
+//
 // The pool is whatever the server already has (node-postgres's Pool, or
 // anything with the same `connect()`/`query()`/`release()`): this package
 // does not depend on a Postgres client.
@@ -22,7 +28,7 @@
 // handed on as text with the column's type, so no date moves by the
 // server's own time zone and no figure loses a digit on the way.
 
-import { stripComments } from "../files/sqlGuard.js";
+import { stripComments, validateResultSql } from "../files/sqlGuard.js";
 import type { ResultBatch, ResultColumn, ResultStream } from "./lookups.js";
 
 /** A column as node-postgres describes it. */
@@ -35,6 +41,8 @@ export interface PgLikeField {
 export interface PgLikeQueryConfig {
   text: string;
   values?: unknown[];
+  /** node-postgres 8.11 and later: send the query by the extended protocol, which runs one statement and no more. */
+  queryMode?: "extended";
   rowMode?: "array";
   types?: { getTypeParser: (oid: number, format?: string) => (value: string) => unknown };
 }
@@ -162,6 +170,9 @@ function asCursorQuery(sql: string): string {
  */
 export function postgresCursorResults(pool: PgLikePool, options: { timeoutMs?: number; batchRows?: number } = {}): ResultStream {
   return async function* stream(sql, call): AsyncGenerator<ResultBatch> {
+    // Checked here too: this may be handed SQL by a caller other than the runner.
+    const guard = validateResultSql(sql);
+    if (!guard.ok) throw new Error(guard.error);
     const batchRows = Math.max(1, Math.min(50_000, Math.floor(options.batchRows ?? call?.batchRows ?? DEFAULT_BATCH_ROWS)));
     const limits = [options.timeoutMs, call?.timeoutMs].filter((n): n is number => typeof n === "number" && Number.isFinite(n) && n > 0);
     const timeoutMs = limits.length > 0 ? Math.max(1, Math.floor(Math.min(...limits))) : 300_000;
@@ -197,7 +208,7 @@ export function postgresCursorResults(pool: PgLikePool, options: { timeoutMs?: n
       await run("SET LOCAL transaction_read_only = on");
       await run(`SET LOCAL statement_timeout = ${timeoutMs}`);
       pid = ((await run("SELECT pg_backend_pid() AS pid")).rows[0] as { pid?: unknown } | undefined)?.pid ?? null;
-      await run(`DECLARE ${CURSOR} NO SCROLL CURSOR FOR\n${asCursorQuery(sql)}\n`);
+      await run({ text: `DECLARE ${CURSOR} NO SCROLL CURSOR FOR\n${asCursorQuery(sql)}\n`, queryMode: "extended" });
       let columns: ResultColumn[] | null = null;
       let names: string[] = [];
       let reads: Array<(typeof PG_TYPES)[number]["read"]> = [];
@@ -234,10 +245,11 @@ export function postgresCursorResults(pool: PgLikePool, options: { timeoutMs?: n
       try {
         await client.query("ROLLBACK");
       } catch (err) {
-        // A connection that cannot even roll back is not given back to the pool.
         broken = err instanceof Error ? err : new Error(String(err));
       }
-      client.release(broken ?? undefined);
+      // Closed, not given back: nothing the query left on the session
+      // outlives it. (A connection that could not roll back says why.)
+      client.release(broken ?? true);
     }
   };
 }

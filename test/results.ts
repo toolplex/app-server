@@ -217,9 +217,21 @@ try {
     await refused("SELECT * FROM secrets", 400, /^Table secrets is not allowed\.$/);
     await refused("DELETE FROM sales", 400, /one SELECT/);
     await refused("SELECT 1; SELECT 2", 400, /single SQL statement/);
-    await refused("WITH gone AS (DELETE FROM sales RETURNING *) SELECT * FROM gone", 400, /change nothing; this one has DELETE/);
+    await refused("WITH gone AS (DELETE FROM sales RETURNING *) SELECT * FROM gone", 400, /changes nothing; this one has DELETE in it/);
     await refused("SELECT * INTO copy_of_sales FROM sales", 400, /has INTO/);
     await refused("SELECT * FROM sales FOR UPDATE", 400, /has UPDATE/);
+    // a $ after a name is part of the name, not the start of a string that hides a second statement
+    await refused("SELECT 1 AS a$$, 2 AS b; COMMIT; DELETE FROM victim WHERE id = 1; SELECT 1 AS c$$", 400, /single SQL statement/);
+    await refused("SELECT 1 AS x$y$, 2; COMMIT; DELETE FROM victim; SELECT $y$", 400, /single SQL statement/);
+    // what ends a transaction or changes the session is refused as a word too
+    for (const [sql, word] of [
+      ["SELECT 1 FROM t WHERE COMMIT", "COMMIT"], ["SELECT 1 FROM t WHERE ROLLBACK", "ROLLBACK"], ["SELECT begin FROM t", "BEGIN"],
+      ["SELECT 1 FROM t WHERE x IN (SELECT 1) SET y = 1", "SET"], ["SELECT 1 FROM t WHERE RESET", "RESET"], ["SELECT 1 FROM t WHERE LISTEN", "LISTEN"],
+      ["SELECT 1 FROM t WHERE NOTIFY", "NOTIFY"], ["SELECT 1 FROM t WHERE START TRANSACTION", "START TRANSACTION"], ["SELECT 1 FROM t WHERE END TRANSACTION", "END TRANSACTION"],
+      ["SELECT 1 FROM t WHERE CALL refresh_all()", "CALL REFRESH_ALL"], ["SELECT 1 FROM t WHERE DO $x$ BEGIN END $x$", "DO"], ["SELECT 1 FROM t WHERE DO LANGUAGE plpgsql", "DO LANGUAGE"],
+    ] as const) {
+      await refused(sql, 400, new RegExp(`this one has ${word} in it`));
+    }
     await refused("SELECT 1", 400, /does not save results of "other_tool"\. It saves results of: execute_sql/, "other_tool");
     await refused("SELECT explode", 500, /check of the query failed/);
     await refused("SELECT maybe", 500, /no clear answer/);
@@ -227,9 +239,17 @@ try {
     await refused(`SELECT '${"x".repeat(70 * 1024)}'`, 413, /64 KB/);
     assert.equal(seen.sql.length, 0, "the query was never run");
     assert.ok(!checked.some((s) => /DELETE|INTO|FOR UPDATE/.test(s)), "the built-in check comes first");
-    // words that write, inside a string or a quoted name, are not code
-    const ok = await t.post(`SELECT 'delete me' AS note, "update" FROM sales /* insert */`);
-    assert.equal(ok.statusCode, 200, ok.body);
+    // words that write, inside a string or a quoted name, are not code; ordinary uses of START, END, CALL and DO pass
+    for (const sql of [
+      `SELECT 'delete me' AS note, "update" FROM sales /* insert */`,
+      `SELECT CASE WHEN qty > 0 THEN 'sold' ELSE 'not' END FROM sales`,
+      `SELECT start, finish, call, "begin", "commit" FROM shifts`,
+      `SELECT $$a; COMMIT; b$$ AS text_with_a_semicolon, a$b AS name_with_a_dollar FROM t`,
+      `WITH s AS (SELECT 1 AS x) SELECT x FROM s;`,
+    ]) {
+      const ok = await t.post(sql);
+      assert.equal(ok.statusCode, 200, `${sql}: ${ok.body}`);
+    }
     await t.close();
   }
 
@@ -395,7 +415,9 @@ try {
       const fetch = fp.calls.find((c) => c.text.startsWith("FETCH"))!.config!;
       assert.equal(fetch.rowMode, "array");
       assert.equal(fetch.types!.getTypeParser(1184)("2026-10-05 13:45:00+08"), "2026-10-05 13:45:00+08", "every value is taken as the text Postgres sends");
-      assert.deepEqual(fp.released, [undefined], "given back to the pool once");
+      assert.deepEqual(fp.released, [true], "closed, never handed back to the pool, once");
+      const declare = fp.calls.find((c) => c.text.startsWith("DECLARE"))!;
+      assert.equal(declare.config?.queryMode, "extended", "the cursor is declared by the extended protocol: one statement and no more");
       assert.deepEqual(out[0].columns, [
         { name: "id", type: "INTEGER" },
         { name: "id_2", type: "VARCHAR" },
@@ -439,14 +461,14 @@ try {
       const fp = fakePool([async () => ({ rows: rowsA, fields }), async () => { throw new Error("canceling statement due to statement timeout"); }]);
       await assert.rejects(collect(postgresCursorResults(fp.pool), "SELECT * FROM sales"), /statement timeout/);
       assert.equal(fp.calls[fp.calls.length - 1].text, "ROLLBACK");
-      assert.deepEqual(fp.released, [undefined]);
+      assert.deepEqual(fp.released, [true]);
     }
     // a statement that fails to start: rolled back too
     {
       const fp = fakePool([], { failOn: /^DECLARE/ });
-      await assert.rejects(collect(postgresCursorResults(fp.pool), "SELEC oops"), /syntax error/);
-      assert.deepEqual(fp.calls.map((c) => c.text).slice(-2), ["DECLARE toolplex_result NO SCROLL CURSOR FOR\nSELEC oops\n", "ROLLBACK"]);
-      assert.deepEqual(fp.released, [undefined]);
+      await assert.rejects(collect(postgresCursorResults(fp.pool), "SELECT oops"), /syntax error/);
+      assert.deepEqual(fp.calls.map((c) => c.text).slice(-2), ["DECLARE toolplex_result NO SCROLL CURSOR FOR\nSELECT oops\n", "ROLLBACK"]);
+      assert.deepEqual(fp.released, [true]);
     }
     // a connection that cannot roll back is not given back to the pool
     {
@@ -471,7 +493,20 @@ try {
         break;
       }
       assert.equal(fp.calls[fp.calls.length - 1].text, "ROLLBACK");
-      assert.deepEqual(fp.released, [undefined]);
+      assert.deepEqual(fp.released, [true]);
+    }
+    // more than one statement, or anything but one SELECT, is refused before a connection is taken
+    for (const bad of ["SELECT 1 AS a$$, 2 AS b; COMMIT; DELETE FROM victim WHERE id = 1; SELECT 1 AS c$$", "DELETE FROM victim", "SELECT 1; SELECT 2"]) {
+      const fp = fakePool([]);
+      await assert.rejects(collect(postgresCursorResults(fp.pool), bad), /single SQL statement|one SELECT|changes nothing/);
+      assert.equal(fp.calls.length, 0, bad);
+      assert.equal(fp.released.length, 0);
+    }
+    // a lock the query takes for the session goes with the connection: it is closed, not pooled
+    {
+      const fp = fakePool([async () => ({ rows: [["t"]], fields: [{ name: "pg_advisory_lock", dataTypeID: 16 }] })]);
+      await collect(postgresCursorResults(fp.pool), "SELECT pg_advisory_lock(4242)");
+      assert.deepEqual(fp.released, [true]);
     }
     // stopped while a FETCH is running: cancelled over a second connection, rolled back, given back
     {
@@ -488,7 +523,7 @@ try {
       fail(new Error("canceling statement due to user request"));
       await assert.rejects(second, /user request/);
       assert.equal(fp.calls[fp.calls.length - 1].text, "ROLLBACK");
-      assert.equal(fp.released.filter((r) => r === undefined).length, 2, "both connections given back");
+      assert.deepEqual(fp.released, [undefined, true], "the one that only cancelled is given back; the one that ran the query is closed");
     }
   }
 

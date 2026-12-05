@@ -60,7 +60,11 @@ function classify(sql: string): string {
       mark(i, j + 1, ch === '"' ? "i" : "q");
       i = j + 1;
     } else if (ch === "$") {
-      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 80));
+      // A $ after a letter, digit, _ or $ is part of a name (a$$ is a name,
+      // not a name and a string), as the database reads it: taken for the
+      // start of a string, it hid a second statement from this check.
+      const inName = i > 0 && /[A-Za-z0-9_$\u0080-\uffff]/.test(sql[i - 1]);
+      const tag = inName ? null : /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 80));
       if (!tag) {
         i++;
         continue;
@@ -149,6 +153,15 @@ export function validateReadOnlySql(raw: string): SqlGuardResult {
  * as these inside a string or a quoted name are not code and do not count.
  */
 const WRITING_WORDS = /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|GRANT|REVOKE|COPY|INTO)\b/i;
+/**
+ * Words that end or begin a transaction, or change the session, and the
+ * forms of START, END, CALL and DO that do (each of those is also an
+ * ordinary word: CASE … END, a column named start). None belongs in one
+ * SELECT; each is refused even where the statement could not run it, in
+ * case anything ever reads the text as more than one statement.
+ */
+const SESSION_WORDS = /\b(COMMIT|ROLLBACK|ABORT|BEGIN|SAVEPOINT|SET|RESET|LISTEN|NOTIFY|UNLISTEN|DISCARD|DEALLOCATE|PREPARE)\b/i;
+const SESSION_FORMS = /\b(START\s+TRANSACTION|END\s+(?:TRANSACTION|WORK)|CALL\s+[A-Za-z_][\w.$]*\s*\(|DO\s*(?:'|LANGUAGE\b))/i;
 
 /**
  * The built-in check of a query whose whole result is saved to a file
@@ -168,13 +181,15 @@ export function validateResultSql(raw: string): SqlGuardResult {
   if (firstWord !== "SELECT" && firstWord !== "WITH") {
     return { ok: false, error: "A query whose result is saved must be one SELECT (or WITH … SELECT)." };
   }
-  // Only the characters that are code: strings and quoted names become spaces.
+  // Only the characters that are code: every character of a string becomes
+  // ' and of a quoted name ", so that no word inside either is read.
   const kinds = classify(sql);
   let code = "";
-  for (let i = 0; i < sql.length; i++) code += kinds[i] === "c" ? sql[i] : " ";
-  const writes = WRITING_WORDS.exec(code);
+  for (let i = 0; i < sql.length; i++) code += kinds[i] === "c" ? sql[i] : kinds[i] === "q" ? "'" : kinds[i] === "i" ? '"' : " ";
+  const writes = WRITING_WORDS.exec(code) ?? SESSION_WORDS.exec(code) ?? SESSION_FORMS.exec(code);
   if (writes) {
-    return { ok: false, error: `A query whose result is saved must change nothing; this one has ${writes[1].toUpperCase()} in it.` };
+    const word = writes[1].replace(/[\s'(]+/g, " ").trim().split(" ").slice(0, 2).join(" ").toUpperCase();
+    return { ok: false, error: `A query whose result is saved must be one statement that changes nothing; this one has ${word} in it.` };
   }
   return { ok: true };
 }
