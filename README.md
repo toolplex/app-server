@@ -263,8 +263,9 @@ status is a 500.
   error itself goes to the server's log, never to the caller.
 - Except this server's own errors (from an app's records, the file store,
   or the processes that run queries), whose words are written for the
-  person reading them: they keep their words at any status, such as a 503
-  while an app's records are still being loaded.
+  person reading them: they keep their words at any status but 500, such
+  as a 503 while an app's records are still being loaded. A 500 is always
+  the generic text.
 
 The file, snapshot and results routes answer in their own shape,
 `{ error, code? }`: the file store's own errors with their words, and any
