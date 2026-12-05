@@ -1,0 +1,1322 @@
+{
+  "about": "Shared test vectors for multi-value page filters (a dropdown filter with multiple: true). Every implementation of the codec (app-server, API, cloud agent, desktop, phone) must pass all of them. encode: encodeFilterValues(values) === encoded. decode: decodeFilterValues(raw) deep-equals values, or throws a malformed error. normalize: normalizeFilterValue(input, max_selected ?? limits.default_max_selected) === canonical, or fails with error. Order is UTF-16 code-unit order (JavaScript's default sort); lengths are in UTF-16 code units; JSON is JSON.stringify output (no spaces).",
+  "version": 1,
+  "limits": {
+    "default_max_selected": 50,
+    "max_selected_ceiling": 100,
+    "max_value_length": 500,
+    "max_encoded_length": 4000
+  },
+  "error_codes": [
+    "malformed",
+    "too_many_values",
+    "value_too_long",
+    "encoded_too_long"
+  ],
+  "encode": [
+    {
+      "name": "empty",
+      "values": [],
+      "encoded": ""
+    },
+    {
+      "name": "single",
+      "values": [
+        "North"
+      ],
+      "encoded": "North"
+    },
+    {
+      "name": "single with a comma",
+      "values": [
+        "North, East"
+      ],
+      "encoded": "North, East"
+    },
+    {
+      "name": "single with a quote",
+      "values": [
+        "Acme \"Prime\""
+      ],
+      "encoded": "Acme \"Prime\""
+    },
+    {
+      "name": "single with a backslash",
+      "values": [
+        "C:\\reports"
+      ],
+      "encoded": "C:\\reports"
+    },
+    {
+      "name": "single unicode",
+      "values": [
+        "Café Ñandú"
+      ],
+      "encoded": "Café Ñandú"
+    },
+    {
+      "name": "single that starts with [",
+      "values": [
+        "[Unassigned]"
+      ],
+      "encoded": "[\"[Unassigned]\"]"
+    },
+    {
+      "name": "single that is only [",
+      "values": [
+        "["
+      ],
+      "encoded": "[\"[\"]"
+    },
+    {
+      "name": "single that starts with a space then [",
+      "values": [
+        " [x]"
+      ],
+      "encoded": " [x]"
+    },
+    {
+      "name": "single that ends with ]",
+      "values": [
+        "x]"
+      ],
+      "encoded": "x]"
+    },
+    {
+      "name": "single that is a JSON string",
+      "values": [
+        "\"North\""
+      ],
+      "encoded": "\"North\""
+    },
+    {
+      "name": "two, in order",
+      "values": [
+        "North",
+        "South"
+      ],
+      "encoded": "[\"North\",\"South\"]"
+    },
+    {
+      "name": "two, reversed",
+      "values": [
+        "South",
+        "North"
+      ],
+      "encoded": "[\"North\",\"South\"]"
+    },
+    {
+      "name": "duplicates of one value",
+      "values": [
+        "North",
+        "North"
+      ],
+      "encoded": "North"
+    },
+    {
+      "name": "duplicates in a list",
+      "values": [
+        "South",
+        "North",
+        "South"
+      ],
+      "encoded": "[\"North\",\"South\"]"
+    },
+    {
+      "name": "an empty value is dropped",
+      "values": [
+        "",
+        "North"
+      ],
+      "encoded": "North"
+    },
+    {
+      "name": "only an empty value",
+      "values": [
+        ""
+      ],
+      "encoded": ""
+    },
+    {
+      "name": "values with commas",
+      "values": [
+        "A,B",
+        "C"
+      ],
+      "encoded": "[\"A,B\",\"C\"]"
+    },
+    {
+      "name": "values with quotes and backslashes",
+      "values": [
+        "say \"hi\"",
+        "C:\\temp"
+      ],
+      "encoded": "[\"C:\\\\temp\",\"say \\\"hi\\\"\"]"
+    },
+    {
+      "name": "values with a newline and a tab",
+      "values": [
+        "line\nbreak",
+        "tab\there"
+      ],
+      "encoded": "[\"line\\nbreak\",\"tab\\there\"]"
+    },
+    {
+      "name": "unicode order",
+      "values": [
+        "é",
+        "e",
+        "Z",
+        "a"
+      ],
+      "encoded": "[\"Z\",\"a\",\"e\",\"é\"]"
+    },
+    {
+      "name": "code-unit order, not code-point order",
+      "values": [
+        "～",
+        "😀"
+      ],
+      "encoded": "[\"😀\",\"～\"]"
+    },
+    {
+      "name": "case is kept and counts",
+      "values": [
+        "north",
+        "North"
+      ],
+      "encoded": "[\"North\",\"north\"]"
+    },
+    {
+      "name": "spaces are kept and count",
+      "values": [
+        "North",
+        "North "
+      ],
+      "encoded": "[\"North\",\"North \"]"
+    },
+    {
+      "name": "a value that starts with [ among others",
+      "values": [
+        "[Unassigned]",
+        "North"
+      ],
+      "encoded": "[\"North\",\"[Unassigned]\"]"
+    },
+    {
+      "name": "numbers are text and sort as text",
+      "values": [
+        "10",
+        "9",
+        "100"
+      ],
+      "encoded": "[\"10\",\"100\",\"9\"]"
+    },
+    {
+      "name": "month numbers",
+      "values": [
+        "09",
+        "03",
+        "06"
+      ],
+      "encoded": "[\"03\",\"06\",\"09\"]"
+    },
+    {
+      "name": "year-month values",
+      "values": [
+        "2026-06",
+        "2025-12",
+        "2026-03"
+      ],
+      "encoded": "[\"2025-12\",\"2026-03\",\"2026-06\"]"
+    },
+    {
+      "name": "100 values",
+      "values": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051",
+        "Item 052",
+        "Item 053",
+        "Item 054",
+        "Item 055",
+        "Item 056",
+        "Item 057",
+        "Item 058",
+        "Item 059",
+        "Item 060",
+        "Item 061",
+        "Item 062",
+        "Item 063",
+        "Item 064",
+        "Item 065",
+        "Item 066",
+        "Item 067",
+        "Item 068",
+        "Item 069",
+        "Item 070",
+        "Item 071",
+        "Item 072",
+        "Item 073",
+        "Item 074",
+        "Item 075",
+        "Item 076",
+        "Item 077",
+        "Item 078",
+        "Item 079",
+        "Item 080",
+        "Item 081",
+        "Item 082",
+        "Item 083",
+        "Item 084",
+        "Item 085",
+        "Item 086",
+        "Item 087",
+        "Item 088",
+        "Item 089",
+        "Item 090",
+        "Item 091",
+        "Item 092",
+        "Item 093",
+        "Item 094",
+        "Item 095",
+        "Item 096",
+        "Item 097",
+        "Item 098",
+        "Item 099",
+        "Item 100"
+      ],
+      "encoded": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\",\"Item 051\",\"Item 052\",\"Item 053\",\"Item 054\",\"Item 055\",\"Item 056\",\"Item 057\",\"Item 058\",\"Item 059\",\"Item 060\",\"Item 061\",\"Item 062\",\"Item 063\",\"Item 064\",\"Item 065\",\"Item 066\",\"Item 067\",\"Item 068\",\"Item 069\",\"Item 070\",\"Item 071\",\"Item 072\",\"Item 073\",\"Item 074\",\"Item 075\",\"Item 076\",\"Item 077\",\"Item 078\",\"Item 079\",\"Item 080\",\"Item 081\",\"Item 082\",\"Item 083\",\"Item 084\",\"Item 085\",\"Item 086\",\"Item 087\",\"Item 088\",\"Item 089\",\"Item 090\",\"Item 091\",\"Item 092\",\"Item 093\",\"Item 094\",\"Item 095\",\"Item 096\",\"Item 097\",\"Item 098\",\"Item 099\",\"Item 100\"]"
+    },
+    {
+      "name": "101 values (encoding has no limit)",
+      "values": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051",
+        "Item 052",
+        "Item 053",
+        "Item 054",
+        "Item 055",
+        "Item 056",
+        "Item 057",
+        "Item 058",
+        "Item 059",
+        "Item 060",
+        "Item 061",
+        "Item 062",
+        "Item 063",
+        "Item 064",
+        "Item 065",
+        "Item 066",
+        "Item 067",
+        "Item 068",
+        "Item 069",
+        "Item 070",
+        "Item 071",
+        "Item 072",
+        "Item 073",
+        "Item 074",
+        "Item 075",
+        "Item 076",
+        "Item 077",
+        "Item 078",
+        "Item 079",
+        "Item 080",
+        "Item 081",
+        "Item 082",
+        "Item 083",
+        "Item 084",
+        "Item 085",
+        "Item 086",
+        "Item 087",
+        "Item 088",
+        "Item 089",
+        "Item 090",
+        "Item 091",
+        "Item 092",
+        "Item 093",
+        "Item 094",
+        "Item 095",
+        "Item 096",
+        "Item 097",
+        "Item 098",
+        "Item 099",
+        "Item 100",
+        "Item 101"
+      ],
+      "encoded": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\",\"Item 051\",\"Item 052\",\"Item 053\",\"Item 054\",\"Item 055\",\"Item 056\",\"Item 057\",\"Item 058\",\"Item 059\",\"Item 060\",\"Item 061\",\"Item 062\",\"Item 063\",\"Item 064\",\"Item 065\",\"Item 066\",\"Item 067\",\"Item 068\",\"Item 069\",\"Item 070\",\"Item 071\",\"Item 072\",\"Item 073\",\"Item 074\",\"Item 075\",\"Item 076\",\"Item 077\",\"Item 078\",\"Item 079\",\"Item 080\",\"Item 081\",\"Item 082\",\"Item 083\",\"Item 084\",\"Item 085\",\"Item 086\",\"Item 087\",\"Item 088\",\"Item 089\",\"Item 090\",\"Item 091\",\"Item 092\",\"Item 093\",\"Item 094\",\"Item 095\",\"Item 096\",\"Item 097\",\"Item 098\",\"Item 099\",\"Item 100\",\"Item 101\"]"
+    }
+  ],
+  "decode": [
+    {
+      "name": "empty",
+      "raw": "",
+      "values": []
+    },
+    {
+      "name": "single",
+      "raw": "North",
+      "values": [
+        "North"
+      ]
+    },
+    {
+      "name": "a comma is not a separator",
+      "raw": "North, East",
+      "values": [
+        "North, East"
+      ]
+    },
+    {
+      "name": "two",
+      "raw": "[\"North\",\"South\"]",
+      "values": [
+        "North",
+        "South"
+      ]
+    },
+    {
+      "name": "a list not in canonical order",
+      "raw": "[\"South\",\"North\",\"South\"]",
+      "values": [
+        "North",
+        "South"
+      ]
+    },
+    {
+      "name": "a list of one",
+      "raw": "[\"North\"]",
+      "values": [
+        "North"
+      ]
+    },
+    {
+      "name": "an empty list",
+      "raw": "[]",
+      "values": []
+    },
+    {
+      "name": "a list of one empty value",
+      "raw": "[\"\"]",
+      "values": []
+    },
+    {
+      "name": "a list holding a value that starts with [",
+      "raw": "[\"[Unassigned]\"]",
+      "values": [
+        "[Unassigned]"
+      ]
+    },
+    {
+      "name": "spaces inside the JSON",
+      "raw": "[ \"North\" , \"South\" ]",
+      "values": [
+        "North",
+        "South"
+      ]
+    },
+    {
+      "name": "a JSON string is one value",
+      "raw": "\"North\"",
+      "values": [
+        "\"North\""
+      ]
+    },
+    {
+      "name": "a space before [ is one value",
+      "raw": " [\"North\"]",
+      "values": [
+        " [\"North\"]"
+      ]
+    },
+    {
+      "name": "a JSON object is one value",
+      "raw": "{\"a\":\"b\"}",
+      "values": [
+        "{\"a\":\"b\"}"
+      ]
+    },
+    {
+      "name": "JSON escapes",
+      "raw": "[\"\\u00e9\",\"say \\\"hi\\\"\"]",
+      "values": [
+        "say \"hi\"",
+        "é"
+      ]
+    },
+    {
+      "name": "code-unit order",
+      "raw": "[\"～\",\"😀\"]",
+      "values": [
+        "😀",
+        "～"
+      ]
+    },
+    {
+      "name": "100 values",
+      "raw": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\",\"Item 051\",\"Item 052\",\"Item 053\",\"Item 054\",\"Item 055\",\"Item 056\",\"Item 057\",\"Item 058\",\"Item 059\",\"Item 060\",\"Item 061\",\"Item 062\",\"Item 063\",\"Item 064\",\"Item 065\",\"Item 066\",\"Item 067\",\"Item 068\",\"Item 069\",\"Item 070\",\"Item 071\",\"Item 072\",\"Item 073\",\"Item 074\",\"Item 075\",\"Item 076\",\"Item 077\",\"Item 078\",\"Item 079\",\"Item 080\",\"Item 081\",\"Item 082\",\"Item 083\",\"Item 084\",\"Item 085\",\"Item 086\",\"Item 087\",\"Item 088\",\"Item 089\",\"Item 090\",\"Item 091\",\"Item 092\",\"Item 093\",\"Item 094\",\"Item 095\",\"Item 096\",\"Item 097\",\"Item 098\",\"Item 099\",\"Item 100\"]",
+      "values": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051",
+        "Item 052",
+        "Item 053",
+        "Item 054",
+        "Item 055",
+        "Item 056",
+        "Item 057",
+        "Item 058",
+        "Item 059",
+        "Item 060",
+        "Item 061",
+        "Item 062",
+        "Item 063",
+        "Item 064",
+        "Item 065",
+        "Item 066",
+        "Item 067",
+        "Item 068",
+        "Item 069",
+        "Item 070",
+        "Item 071",
+        "Item 072",
+        "Item 073",
+        "Item 074",
+        "Item 075",
+        "Item 076",
+        "Item 077",
+        "Item 078",
+        "Item 079",
+        "Item 080",
+        "Item 081",
+        "Item 082",
+        "Item 083",
+        "Item 084",
+        "Item 085",
+        "Item 086",
+        "Item 087",
+        "Item 088",
+        "Item 089",
+        "Item 090",
+        "Item 091",
+        "Item 092",
+        "Item 093",
+        "Item 094",
+        "Item 095",
+        "Item 096",
+        "Item 097",
+        "Item 098",
+        "Item 099",
+        "Item 100"
+      ]
+    },
+    {
+      "name": "101 values (decoding has no limit)",
+      "raw": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\",\"Item 051\",\"Item 052\",\"Item 053\",\"Item 054\",\"Item 055\",\"Item 056\",\"Item 057\",\"Item 058\",\"Item 059\",\"Item 060\",\"Item 061\",\"Item 062\",\"Item 063\",\"Item 064\",\"Item 065\",\"Item 066\",\"Item 067\",\"Item 068\",\"Item 069\",\"Item 070\",\"Item 071\",\"Item 072\",\"Item 073\",\"Item 074\",\"Item 075\",\"Item 076\",\"Item 077\",\"Item 078\",\"Item 079\",\"Item 080\",\"Item 081\",\"Item 082\",\"Item 083\",\"Item 084\",\"Item 085\",\"Item 086\",\"Item 087\",\"Item 088\",\"Item 089\",\"Item 090\",\"Item 091\",\"Item 092\",\"Item 093\",\"Item 094\",\"Item 095\",\"Item 096\",\"Item 097\",\"Item 098\",\"Item 099\",\"Item 100\",\"Item 101\"]",
+      "values": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051",
+        "Item 052",
+        "Item 053",
+        "Item 054",
+        "Item 055",
+        "Item 056",
+        "Item 057",
+        "Item 058",
+        "Item 059",
+        "Item 060",
+        "Item 061",
+        "Item 062",
+        "Item 063",
+        "Item 064",
+        "Item 065",
+        "Item 066",
+        "Item 067",
+        "Item 068",
+        "Item 069",
+        "Item 070",
+        "Item 071",
+        "Item 072",
+        "Item 073",
+        "Item 074",
+        "Item 075",
+        "Item 076",
+        "Item 077",
+        "Item 078",
+        "Item 079",
+        "Item 080",
+        "Item 081",
+        "Item 082",
+        "Item 083",
+        "Item 084",
+        "Item 085",
+        "Item 086",
+        "Item 087",
+        "Item 088",
+        "Item 089",
+        "Item 090",
+        "Item 091",
+        "Item 092",
+        "Item 093",
+        "Item 094",
+        "Item 095",
+        "Item 096",
+        "Item 097",
+        "Item 098",
+        "Item 099",
+        "Item 100",
+        "Item 101"
+      ]
+    },
+    {
+      "name": "malformed: a bare value that starts with [",
+      "raw": "[Unassigned]",
+      "error": "malformed"
+    },
+    {
+      "name": "malformed: only [",
+      "raw": "[",
+      "error": "malformed"
+    },
+    {
+      "name": "malformed: cut short",
+      "raw": "[\"North\",\"Sou",
+      "error": "malformed"
+    },
+    {
+      "name": "malformed: numbers",
+      "raw": "[1,2]",
+      "error": "malformed"
+    },
+    {
+      "name": "malformed: a null in the list",
+      "raw": "[\"North\",null]",
+      "error": "malformed"
+    },
+    {
+      "name": "malformed: a nested list",
+      "raw": "[[\"North\"]]",
+      "error": "malformed"
+    },
+    {
+      "name": "malformed: unquoted",
+      "raw": "[North]",
+      "error": "malformed"
+    }
+  ],
+  "normalize": [
+    {
+      "name": "empty",
+      "input": "",
+      "canonical": ""
+    },
+    {
+      "name": "single",
+      "input": "North",
+      "canonical": "North"
+    },
+    {
+      "name": "a list in a JSON body",
+      "input": [
+        "South",
+        "North"
+      ],
+      "canonical": "[\"North\",\"South\"]"
+    },
+    {
+      "name": "a list string not in canonical order",
+      "input": "[\"South\",\"North\"]",
+      "canonical": "[\"North\",\"South\"]"
+    },
+    {
+      "name": "a list string of one",
+      "input": "[\"North\"]",
+      "canonical": "North"
+    },
+    {
+      "name": "a list of one in a JSON body",
+      "input": [
+        "North"
+      ],
+      "canonical": "North"
+    },
+    {
+      "name": "an empty list in a JSON body",
+      "input": [],
+      "canonical": ""
+    },
+    {
+      "name": "a number",
+      "input": 12,
+      "canonical": "12"
+    },
+    {
+      "name": "50 values (the default max_selected)",
+      "input": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050"
+      ],
+      "canonical": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\"]"
+    },
+    {
+      "name": "51 values over the default max_selected",
+      "input": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051"
+      ],
+      "error": "too_many_values"
+    },
+    {
+      "name": "51 entries, 50 distinct",
+      "input": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 001"
+      ],
+      "canonical": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\"]"
+    },
+    {
+      "name": "100 values with max_selected 100",
+      "input": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051",
+        "Item 052",
+        "Item 053",
+        "Item 054",
+        "Item 055",
+        "Item 056",
+        "Item 057",
+        "Item 058",
+        "Item 059",
+        "Item 060",
+        "Item 061",
+        "Item 062",
+        "Item 063",
+        "Item 064",
+        "Item 065",
+        "Item 066",
+        "Item 067",
+        "Item 068",
+        "Item 069",
+        "Item 070",
+        "Item 071",
+        "Item 072",
+        "Item 073",
+        "Item 074",
+        "Item 075",
+        "Item 076",
+        "Item 077",
+        "Item 078",
+        "Item 079",
+        "Item 080",
+        "Item 081",
+        "Item 082",
+        "Item 083",
+        "Item 084",
+        "Item 085",
+        "Item 086",
+        "Item 087",
+        "Item 088",
+        "Item 089",
+        "Item 090",
+        "Item 091",
+        "Item 092",
+        "Item 093",
+        "Item 094",
+        "Item 095",
+        "Item 096",
+        "Item 097",
+        "Item 098",
+        "Item 099",
+        "Item 100"
+      ],
+      "max_selected": 100,
+      "canonical": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\",\"Item 051\",\"Item 052\",\"Item 053\",\"Item 054\",\"Item 055\",\"Item 056\",\"Item 057\",\"Item 058\",\"Item 059\",\"Item 060\",\"Item 061\",\"Item 062\",\"Item 063\",\"Item 064\",\"Item 065\",\"Item 066\",\"Item 067\",\"Item 068\",\"Item 069\",\"Item 070\",\"Item 071\",\"Item 072\",\"Item 073\",\"Item 074\",\"Item 075\",\"Item 076\",\"Item 077\",\"Item 078\",\"Item 079\",\"Item 080\",\"Item 081\",\"Item 082\",\"Item 083\",\"Item 084\",\"Item 085\",\"Item 086\",\"Item 087\",\"Item 088\",\"Item 089\",\"Item 090\",\"Item 091\",\"Item 092\",\"Item 093\",\"Item 094\",\"Item 095\",\"Item 096\",\"Item 097\",\"Item 098\",\"Item 099\",\"Item 100\"]"
+    },
+    {
+      "name": "101 values with max_selected 100",
+      "input": [
+        "Item 001",
+        "Item 002",
+        "Item 003",
+        "Item 004",
+        "Item 005",
+        "Item 006",
+        "Item 007",
+        "Item 008",
+        "Item 009",
+        "Item 010",
+        "Item 011",
+        "Item 012",
+        "Item 013",
+        "Item 014",
+        "Item 015",
+        "Item 016",
+        "Item 017",
+        "Item 018",
+        "Item 019",
+        "Item 020",
+        "Item 021",
+        "Item 022",
+        "Item 023",
+        "Item 024",
+        "Item 025",
+        "Item 026",
+        "Item 027",
+        "Item 028",
+        "Item 029",
+        "Item 030",
+        "Item 031",
+        "Item 032",
+        "Item 033",
+        "Item 034",
+        "Item 035",
+        "Item 036",
+        "Item 037",
+        "Item 038",
+        "Item 039",
+        "Item 040",
+        "Item 041",
+        "Item 042",
+        "Item 043",
+        "Item 044",
+        "Item 045",
+        "Item 046",
+        "Item 047",
+        "Item 048",
+        "Item 049",
+        "Item 050",
+        "Item 051",
+        "Item 052",
+        "Item 053",
+        "Item 054",
+        "Item 055",
+        "Item 056",
+        "Item 057",
+        "Item 058",
+        "Item 059",
+        "Item 060",
+        "Item 061",
+        "Item 062",
+        "Item 063",
+        "Item 064",
+        "Item 065",
+        "Item 066",
+        "Item 067",
+        "Item 068",
+        "Item 069",
+        "Item 070",
+        "Item 071",
+        "Item 072",
+        "Item 073",
+        "Item 074",
+        "Item 075",
+        "Item 076",
+        "Item 077",
+        "Item 078",
+        "Item 079",
+        "Item 080",
+        "Item 081",
+        "Item 082",
+        "Item 083",
+        "Item 084",
+        "Item 085",
+        "Item 086",
+        "Item 087",
+        "Item 088",
+        "Item 089",
+        "Item 090",
+        "Item 091",
+        "Item 092",
+        "Item 093",
+        "Item 094",
+        "Item 095",
+        "Item 096",
+        "Item 097",
+        "Item 098",
+        "Item 099",
+        "Item 100",
+        "Item 101"
+      ],
+      "max_selected": 100,
+      "error": "too_many_values"
+    },
+    {
+      "name": "101 values as an encoded string, max_selected 100",
+      "input": "[\"Item 001\",\"Item 002\",\"Item 003\",\"Item 004\",\"Item 005\",\"Item 006\",\"Item 007\",\"Item 008\",\"Item 009\",\"Item 010\",\"Item 011\",\"Item 012\",\"Item 013\",\"Item 014\",\"Item 015\",\"Item 016\",\"Item 017\",\"Item 018\",\"Item 019\",\"Item 020\",\"Item 021\",\"Item 022\",\"Item 023\",\"Item 024\",\"Item 025\",\"Item 026\",\"Item 027\",\"Item 028\",\"Item 029\",\"Item 030\",\"Item 031\",\"Item 032\",\"Item 033\",\"Item 034\",\"Item 035\",\"Item 036\",\"Item 037\",\"Item 038\",\"Item 039\",\"Item 040\",\"Item 041\",\"Item 042\",\"Item 043\",\"Item 044\",\"Item 045\",\"Item 046\",\"Item 047\",\"Item 048\",\"Item 049\",\"Item 050\",\"Item 051\",\"Item 052\",\"Item 053\",\"Item 054\",\"Item 055\",\"Item 056\",\"Item 057\",\"Item 058\",\"Item 059\",\"Item 060\",\"Item 061\",\"Item 062\",\"Item 063\",\"Item 064\",\"Item 065\",\"Item 066\",\"Item 067\",\"Item 068\",\"Item 069\",\"Item 070\",\"Item 071\",\"Item 072\",\"Item 073\",\"Item 074\",\"Item 075\",\"Item 076\",\"Item 077\",\"Item 078\",\"Item 079\",\"Item 080\",\"Item 081\",\"Item 082\",\"Item 083\",\"Item 084\",\"Item 085\",\"Item 086\",\"Item 087\",\"Item 088\",\"Item 089\",\"Item 090\",\"Item 091\",\"Item 092\",\"Item 093\",\"Item 094\",\"Item 095\",\"Item 096\",\"Item 097\",\"Item 098\",\"Item 099\",\"Item 100\",\"Item 101\"]",
+      "max_selected": 100,
+      "error": "too_many_values"
+    },
+    {
+      "name": "two values with max_selected 1",
+      "input": [
+        "North",
+        "South"
+      ],
+      "max_selected": 1,
+      "error": "too_many_values"
+    },
+    {
+      "name": "a value of 500 characters",
+      "input": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "North"
+      ],
+      "canonical": "[\"North\",\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]"
+    },
+    {
+      "name": "a value of 501 characters",
+      "input": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "North"
+      ],
+      "error": "value_too_long"
+    },
+    {
+      "name": "a single value of 501 characters",
+      "input": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "error": "value_too_long"
+    },
+    {
+      "name": "encoded exactly 4,000 characters",
+      "input": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+        "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+        "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH"
+      ],
+      "canonical": "[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",\"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\",\"DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD\",\"EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE\",\"FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF\",\"GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG\",\"HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH\"]"
+    },
+    {
+      "name": "encoded 4,001 characters",
+      "input": [
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+        "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+        "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+        "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+        "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+        "GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+        "HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH"
+      ],
+      "error": "encoded_too_long"
+    },
+    {
+      "name": "malformed string",
+      "input": "[Unassigned]",
+      "error": "malformed"
+    },
+    {
+      "name": "cut short",
+      "input": "[\"North\",\"Sou",
+      "error": "malformed"
+    },
+    {
+      "name": "a list holding a number",
+      "input": [
+        "North",
+        1
+      ],
+      "error": "malformed"
+    },
+    {
+      "name": "an object",
+      "input": {
+        "a": "b"
+      },
+      "error": "malformed"
+    }
+  ]
+}
