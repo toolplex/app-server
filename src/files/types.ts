@@ -70,8 +70,9 @@ export interface FilesConfig {
   /**
    * How long an ingest waits for one of those turns before it is answered
    * 503 "busy", in ms. Waiters are served first come, first served.
-   * Default 20000; at most 30000, so the wait ends well inside the 45 s a
-   * ToolPlex request is given. 0 answers busy at once, as before 0.11.0.
+   * Default 10000; at most 15000. The ToolPlex API gives an upload or a
+   * workbook 30 s in all, and the work itself needs most of that once its
+   * turn comes. 0 answers busy at once, as before 0.11.0.
    */
   ingestWaitMs?: number;
   /**

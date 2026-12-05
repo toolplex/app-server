@@ -272,9 +272,13 @@ class Slots {
   }
 }
 
-/** The longest an ingest may be told to wait for a turn: well inside the 45 s a ToolPlex request is given. */
-const MAX_INGEST_WAIT_MS = 30_000;
-const DEFAULT_INGEST_WAIT_MS = 20_000;
+/**
+ * The longest an ingest may be told to wait for a turn, and how long it
+ * waits unless told: the ToolPlex API gives an upload or a workbook 30 s in
+ * all, and the work needs most of that once its turn comes.
+ */
+const MAX_INGEST_WAIT_MS = 15_000;
+const DEFAULT_INGEST_WAIT_MS = 10_000;
 
 /**
  * Turns at ingesting (uploads, workbooks, query results being loaded): a
@@ -1604,6 +1608,20 @@ export class FileStore {
       if (err instanceof FileStoreError) throw err;
       throw new FileStoreError(422, `Could not adopt the result: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
     }
+  }
+
+  /**
+   * Undo an adopt whose caller never heard of it (it had gone before the
+   * answer): the result is a result again, not pinned, and is removed in its
+   * time unless it is adopted again, as asking again would. Only an adopt
+   * made in place is undone this way; a copy is deleted by the caller.
+   */
+  async unadopt(fileId: string, requester: Requester): Promise<void> {
+    const before = this.adopting.get(fileId);
+    if (before) await before.catch(() => {});
+    const record = await this.getOwnedRecord(fileId, requester, { touch: false });
+    if (!record.pinned || !record.result?.adoptedAt) return;
+    await this.writeRecord(fileId, { ...record, pinned: false, result: { keepMs: record.result.keepMs } });
   }
 
   /**

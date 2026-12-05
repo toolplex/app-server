@@ -218,7 +218,7 @@ await server.register(registerAppPages, {
     maxResultBytes: 512 * 1024,
     queryTimeoutMs: 15000,
     maxConcurrentIngests: 4,  // uploads, workbooks and query results loading at once
-    ingestWaitMs: 20000,      // how long one waits for a turn before it is told "busy" (at most 30 s)
+    ingestWaitMs: 10000,      // how long one waits for a turn before it is told "busy" (at most 15 s)
     maxQueuedIngests: 8,      // how many may wait at once (default: twice maxConcurrentIngests)
   },
 });
@@ -227,7 +227,11 @@ await server.register(registerAppPages, {
 When every turn at ingesting is taken, an upload or a workbook build waits
 for one, first come first served, instead of being refused at once; it is
 answered 503 "busy" only when the line is full or its wait runs out.
-`POST /artifacts` and `POST /documents` take JSON bodies up to 16 MB.
+`POST /artifacts` and `POST /documents` take JSON bodies up to 16 MB. When
+the caller has already gone by the time a file is made (ToolPlex stopped
+waiting), the file is not kept: a workbook, an artifact or an upload is
+deleted (an upload with its own `X-Upload-Id` is kept for the retry), and
+a result adopted in place goes back to being a result.
 
 Requires `@fastify/multipart` (auto-registered when `files.enabled`). Adds
 `@duckdb/node-api` and `exceljs` as runtime dependencies.

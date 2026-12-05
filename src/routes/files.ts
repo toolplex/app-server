@@ -72,6 +72,7 @@ export function registerFileRoutes(
       pinned,
       fileId: uploadIdOf(request),
     });
+    if (await forgetIfGone(request, reply, store, manifest.fileId, { keepIfRetried: true })) return reply;
     return reply.send({ manifest });
   });
 
@@ -115,6 +116,7 @@ export function registerFileRoutes(
       pinned: body.pinned !== false,
       fileId: uploadIdOf(request),
     });
+    if (await forgetIfGone(request, reply, store, manifest.fileId, { keepIfRetried: true })) return reply;
     return reply.send({ manifest });
   });
 
@@ -252,6 +254,13 @@ export function registerFileRoutes(
           typeof adopt.tableName === "string" ? adopt.tableName : request.body?.tableName,
           requesterOf(request),
         );
+        // Adopted in place for no one: a result again, so asking again adopts it as before.
+        if (manifest.fileId === adopt.fileId && callerGone(request)) {
+          await store.unadopt(adopt.fileId, requesterOf(request)).catch(() => {});
+          request.log.warn(`POST /artifacts: the caller had gone before the result ${adopt.fileId} was adopted; it is a result again`);
+          return reply.code(499).send({ error: "The caller had gone; nothing was kept." });
+        }
+        if (await forgetIfGone(request, reply, store, manifest.fileId)) return reply;
         return reply.send({ manifest });
       }
 
@@ -266,6 +275,7 @@ export function registerFileRoutes(
           request.body?.tableName || "data",
           requesterOf(request),
         );
+        if (await forgetIfGone(request, reply, store, manifest.fileId)) return reply;
         return reply.send({ manifest });
       }
 
@@ -295,6 +305,7 @@ export function registerFileRoutes(
           })),
           requesterOf(request),
         );
+        if (await forgetIfGone(request, reply, store, manifest.fileId)) return reply;
         return reply.send({ manifest });
       }
 
@@ -309,6 +320,7 @@ export function registerFileRoutes(
         rows,
         requesterOf(request),
       );
+      if (await forgetIfGone(request, reply, store, manifest.fileId)) return reply;
       return reply.send({ manifest });
     },
   );
@@ -328,6 +340,9 @@ export function registerFileRoutes(
       // `report` says what each op of a copy-forward did (cells written, rows
       // matched and not): the caller's account of the workbook it now has.
       const { manifest, report } = await store.renderXlsx(spec, requesterOf(request));
+      // A workbook built after the caller gave up (it waited its turn, then
+      // built) would be pinned and belong to nothing: it is not kept.
+      if (await forgetIfGone(request, reply, store, manifest.fileId)) return reply;
       return reply.send({ manifest, ...(report ? { report } : {}) });
     },
   );
@@ -465,6 +480,35 @@ export function registerFileRoutes(
   });
 
   void config;
+}
+
+/**
+ * Whether whoever sent the request has gone: the ToolPlex API stops waiting
+ * after its own limit, and its connection closes. An answer then reaches no
+ * one, and what the request made would be kept for nothing.
+ */
+export function callerGone(request: FastifyRequest): boolean {
+  return request.raw.socket?.destroyed === true;
+}
+
+/**
+ * When the caller has gone, delete the file the request made and answer
+ * 499 (which no one reads). `keepIfRetried`: an upload with its own id is
+ * kept, because the caller's retry with that id is answered with it.
+ */
+async function forgetIfGone(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  store: FileStore,
+  fileId: string,
+  opts: { keepIfRetried?: boolean } = {},
+): Promise<boolean> {
+  if (!callerGone(request)) return false;
+  if (opts.keepIfRetried && uploadIdOf(request)) return false;
+  await store.delete(fileId, requesterOf(request)).catch(() => {});
+  request.log.warn(`${request.method} ${request.url}: the caller had gone before the answer; the file it made (${fileId}) was not kept`);
+  reply.code(499).send({ error: "The caller had gone; nothing was kept." });
+  return true;
 }
 
 /** The client-minted upload id, when the request carries one. */
