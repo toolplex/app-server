@@ -16,7 +16,7 @@ import type {
   ResolvedFilesConfig,
 } from "./types.js";
 import { validateReadOnlySql } from "./sqlGuard.js";
-import { FileStoreError, fitBytes, lineWriter, normalizeRow, normalizeValue, sqlString, stripNulls, withTimeout } from "./values.js";
+import { FileStoreError, SQL_TYPE_NAME, fitBytes, isPlainNumberText, lineWriter, normalizeRow, normalizeValue, sqlString, stripNulls, withTimeout } from "./values.js";
 
 import * as untrusted from "./untrusted.js";
 import { endedWhole } from "../whole.js";
@@ -61,6 +61,13 @@ interface FileRecord {
   createdAtMs: number;
   // Durable snapshots (artifacts) are pinned — never removed by the TTL sweep.
   pinned?: boolean;
+  /**
+   * A query's result made by POST /results (see ../analytics/results.ts).
+   * Until it is adopted (pinned) as an artifact it is removed `keepMs` after
+   * it was last used: the only records that are ever removed without being
+   * asked to. Once pinned it is kept like any other artifact.
+   */
+  result?: { keepMs: number; adoptedAt?: string };
 }
 
 export interface Requester {
@@ -155,8 +162,6 @@ export function numbersFromText(columns: Array<{ name: string; type: string }>, 
  * of twelve digits or more is taken for what such a thing nearly always is
  * when written out as text, a barcode or an account number, and stays text.
  */
-const PLAIN_NUMBER_TEXT = /^-?(0|[1-9]\d{0,14})(\.\d+)?$/;
-const LOOKS_LIKE_A_CODE = /^-?\d{12,}$/;
 export function plainNumbersFromText(rows: Record<string, unknown>[]): Record<string, unknown>[] {
   if (rows.length === 0) return rows;
   const names = [...new Set(rows.flatMap((r) => Object.keys(r)))];
@@ -166,7 +171,7 @@ export function plainNumbersFromText(rows: Record<string, unknown>[]): Record<st
       const v = r[c];
       // Text with nothing in it is no value, and decides nothing about its column.
       if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) continue;
-      if (typeof v !== "string" || !PLAIN_NUMBER_TEXT.test(v) || LOOKS_LIKE_A_CODE.test(v)) return false;
+      if (typeof v !== "string" || !isPlainNumberText(v)) return false;
       any = true;
     }
     return any;
@@ -195,9 +200,6 @@ const MAX_SHEET_COLUMNS = 2000;
 // Query-instance sandbox: read-only + no host filesystem access + config
 // locked so the agent's SQL can't re-enable any of it. Verified to block
 // read_csv on arbitrary paths, ATTACH, COPY, glob, and SET.
-/** A column type a caller may name: letters, digits and the punctuation of DECIMAL(18, 2) or VARCHAR[]. Never anything that could end the statement. */
-const SQL_TYPE_NAME = /^[A-Z][A-Z0-9_ (),[\]]{0,60}$/;
-
 const QUERY_INSTANCE_CONFIG = {
   access_mode: "READ_ONLY",
   enable_external_access: "false",
@@ -645,6 +647,10 @@ export class FileStore {
       this.sweepScratch(log).catch((err) => {
         log(`file cleanup sweep failed: ${err instanceof Error ? err.message : String(err)}`);
       });
+      // Query results nobody adopted (POST /results); nothing else is ever removed here.
+      this.sweepExpiredResults()
+        .then((n) => n > 0 && log(`file cleanup: removed ${n} query result(s) that were not saved`))
+        .catch((err) => log(`result cleanup failed: ${err instanceof Error ? err.message : String(err)}`));
     }, 30 * 60_000);
     // Don't keep the event loop alive for the sweep alone.
     this.sweepTimer.unref?.();
@@ -661,6 +667,8 @@ export class FileStore {
    * SCRATCH_MAX_AGE_MS, so a write in progress is never touched. Records are
    * never swept — a user's file lives until someone deletes it (0.8.12; the
    * earlier TTL on unpinned records removed pre-0.8.0 attachments silently).
+   * The one exception is a query's result that was never adopted, which
+   * says so in its record (see sweepExpiredResults).
    */
   private async sweepScratch(log: (msg: string) => void): Promise<void> {
     const cutoff = Date.now() - SCRATCH_MAX_AGE_MS;
@@ -1182,6 +1190,14 @@ export class FileStore {
       rowCount?: number;
       columns?: string[];
       columnTypes?: Record<string, string>;
+      /**
+       * …or a table of a file already in the store (a query's result, the
+       * previous version of a report), copied inside the database with its
+       * types: the rows never pass through this process. The requester must
+       * be able to read that file. `table` is a name or sheet name; the
+       * file's first table when absent.
+       */
+      fromFile?: { fileId: string; table?: string };
     }[],
     requester: Requester,
   ): Promise<FileManifest> {
@@ -1189,11 +1205,24 @@ export class FileStore {
       throw new FileStoreError(400, "Artifact has no datasets.");
     }
 
-    const countOf = (d: (typeof datasets)[number]) => (Array.isArray(d.rows) ? d.rows.length : d.sourcePath ? Math.max(0, Number(d.rowCount) || 0) : 0);
-    const totalRows = datasets.reduce((n, d) => n + countOf(d), 0);
+    // Files named as sources: whose they are, and which of their tables, is
+    // settled before anything is written.
+    const sources = new Map<number, { dbPath: string; table: FileTableManifest }>();
+    for (const [i, d] of datasets.entries()) {
+      if (!d.fromFile) continue;
+      if (typeof d.fromFile.fileId !== "string" || !d.fromFile.fileId) throw new FileStoreError(400, `datasets[${i}].fromFile must name a fileId.`);
+      const rec = await this.getOwnedRecord(d.fromFile.fileId, requester);
+      if (!rec.dbPath || rec.manifest.tables.length === 0) throw new FileStoreError(400, `datasets[${i}].fromFile names a file with no table to copy.`);
+      sources.set(i, { dbPath: rec.dbPath, table: selectTable(rec.manifest, d.fromFile.table) });
+    }
+
+    const countOf = (d: (typeof datasets)[number], i: number) =>
+      sources.has(i) ? sources.get(i)!.table.rowCount : Array.isArray(d.rows) ? d.rows.length : d.sourcePath ? Math.max(0, Number(d.rowCount) || 0) : 0;
+    const totalRows = datasets.reduce((n, d, i) => n + countOf(d, i), 0);
     // Zero rows is allowed when at least one dataset declares its columns: a
-    // page snapshot of empty sheets is a real (empty) snapshot.
-    if (totalRows === 0 && !datasets.some((d) => Array.isArray(d.columns) && d.columns.length > 0)) {
+    // page snapshot of empty sheets is a real (empty) snapshot. A copied
+    // table always has its columns.
+    if (totalRows === 0 && sources.size === 0 && !datasets.some((d) => Array.isArray(d.columns) && d.columns.length > 0)) {
       throw new FileStoreError(400, "Artifact has no rows.");
     }
     // Cap on the TOTAL across datasets — the limit protects the box, and it
@@ -1223,7 +1252,8 @@ export class FileStore {
         requested,
         rows: Array.isArray(d.rows) ? d.rows : [],
         sourcePath: typeof d.sourcePath === "string" && d.sourcePath ? d.sourcePath : null,
-        count: countOf(d),
+        from: sources.get(i) ?? null,
+        count: countOf(d, i),
         columns: Array.isArray(d.columns) ? d.columns : [],
         columnTypes: d.columnTypes && typeof d.columnTypes === "object" ? d.columnTypes : {},
       };
@@ -1256,6 +1286,21 @@ export class FileStore {
         const conn = await inst.connect();
         tables = [];
         for (const [i, ds] of prepared.entries()) {
+          if (ds.from) {
+            // Copied database to database: the source opened read-only beside
+            // the new one, its table copied whole with its column types.
+            const alias = `source_${i}`;
+            await conn.run(`ATTACH ${sqlString(ds.from.dbPath)} AS ${alias} (READ_ONLY)`);
+            try {
+              await conn.run(`CREATE TABLE ${ds.safe} AS SELECT * FROM ${alias}.${quoteIdent(ds.from.table.name)}`);
+            } finally {
+              await conn.run(`DETACH ${alias}`);
+            }
+            const table = await this.describeTable(conn, ds.safe);
+            if (ds.requested && ds.requested !== ds.safe) table.sheetName = ds.requested;
+            tables.push(table);
+            continue;
+          }
           if (ds.count === 0) {
             // No rows: create the table from its declared columns so queries
             // against it run and return nothing. Types come from the caller
@@ -1361,6 +1406,252 @@ export class FileStore {
         `Could not create artifact: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  /**
+   * A query's result, streamed by the caller into a staged file of one JSON
+   * object per line, every value written as text (or null), becomes a file
+   * of one table, `data` (see ../analytics/results.ts). Each column is read
+   * as text and then given its type with a CAST, so a value that does not
+   * fit its type fails the whole result instead of becoming empty, and no
+   * value is taken for a date because it looks like one. Not pinned: it is
+   * removed `keepMs` after it was last used unless it is adopted first.
+   *
+   * Waits for a turn at ingesting like any other ingest, in the same line,
+   * for up to `waitMs`. The staged file is removed whatever happens; on any
+   * failure nothing is left.
+   */
+  async materializeResult(
+    staged: { path: string; rowCount: number; columns: Array<{ name: string; type: string }>; notes?: string[] },
+    requester: Requester,
+    opts: { keepMs: number; waitMs: number; signal?: AbortSignal },
+  ): Promise<FileManifest> {
+    const fileId = randomUUID();
+    const dbPath = join(this.cfg.dir, `${fileId}.duckdb`);
+    const uploadPath = join(this.cfg.dir, `${fileId}.rows.json`);
+    let release: (() => void) | null = null;
+    try {
+      if (staged.columns.length === 0) {
+        throw new FileStoreError(422, "The query gave no columns, so there is nothing to save.");
+      }
+      // Counted apart from requests: how many results wait here is bounded by the runner.
+      release = await this.ingests.acquire({
+        maxWaitMs: opts.waitMs,
+        busy: "The server is busy loading other work and this result's turn did not come in time. Nothing was saved. Try again in a moment.",
+        counted: false,
+        signal: opts.signal,
+      });
+      const storage = await this.storage();
+      if (storage.freeBytes !== null && storage.freeBytes < this.cfg.minFreeBytes) {
+        throw new FileStoreError(
+          507,
+          `The app server has ${(storage.freeBytes / 1e9).toFixed(1)} GB free, under its ${(this.cfg.minFreeBytes / 1e9).toFixed(1)} GB floor. Free space or raise the floor before new snapshots can be taken.`,
+        );
+      }
+      let table: FileTableManifest;
+      const inst = await DuckDBInstance.create(dbPath, this.boundsConfig());
+      try {
+        const conn = await inst.connect();
+        try {
+          const asText = staged.columns.map((c) => `${quoteIdent(c.name)} VARCHAR`).join(", ");
+          if (staged.rowCount > 0) {
+            const spec = staged.columns.map((c) => `${sqlString(c.name)}: 'VARCHAR'`).join(", ");
+            await conn.run(
+              `CREATE TABLE data AS SELECT * FROM read_json(${sqlString(staged.path)}, format='newline_delimited', maximum_object_size=16777216, columns={${spec}})`,
+            );
+          } else {
+            await conn.run(`CREATE TABLE data (${asText})`);
+          }
+          // Whole or nothing: every row that was streamed is in the table.
+          const loaded = Number((await conn.runAndReadAll("SELECT count(*) AS c FROM data")).getRowObjects()[0]?.c ?? 0);
+          if (loaded !== staged.rowCount) {
+            throw new FileStoreError(500, `The result did not load whole (${loaded.toLocaleString("en-US")} of ${staged.rowCount.toLocaleString("en-US")} rows). Nothing was saved. Try again.`);
+          }
+          for (const c of staged.columns) {
+            const type = String(c.type ?? "").toUpperCase();
+            if (type === "VARCHAR" || type === "TEXT" || !SQL_TYPE_NAME.test(type)) continue;
+            if (opts.signal?.aborted) throw opts.signal.reason;
+            const col = quoteIdent(c.name);
+            try {
+              // Text with nothing in it is no value: empty in a column of numbers or dates.
+              await conn.run(`ALTER TABLE data ALTER COLUMN ${col} SET DATA TYPE ${type} USING CAST(NULLIF(TRIM(${col}), '') AS ${type})`);
+            } catch (err) {
+              const why = err instanceof Error ? err.message.split("\n")[0] : String(err);
+              throw new FileStoreError(422, `Column "${c.name}" could not be held as ${type}: ${why}. Nothing was saved.`);
+            }
+          }
+          table = await this.describeTable(conn, "data");
+        } finally {
+          try { conn.disconnectSync(); } catch { /* already gone */ }
+        }
+      } finally {
+        inst.closeSync();
+      }
+      if (opts.signal?.aborted) throw opts.signal.reason;
+      const manifest: FileManifest = {
+        fileId,
+        filename: "data.artifact",
+        kind: "csv",
+        sizeBytes: (await stat(dbPath)).size,
+        tables: [table],
+        ...(staged.notes && staged.notes.length > 0 ? { notes: staged.notes } : {}),
+        createdAt: new Date().toISOString(),
+      };
+      await this.writeRecord(fileId, {
+        manifest,
+        uploadPath,
+        dbPath,
+        ownerUserId: requester.userId,
+        ownerOrgId: requester.orgId,
+        createdAtMs: Date.now(),
+        pinned: false,
+        result: { keepMs: Math.max(60_000, Math.floor(opts.keepMs)) },
+      });
+      return manifest;
+    } catch (err) {
+      await this.removeFiles(fileId, { uploadPath, dbPath }).catch(() => {});
+      if (err instanceof FileStoreError) throw err;
+      if (opts.signal?.aborted && err === opts.signal.reason) throw err;
+      throw new FileStoreError(422, `Could not save the result: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+    } finally {
+      release?.();
+      await rm(staged.path, { force: true }).catch(() => {});
+    }
+  }
+
+  /** Results being adopted right now, so the sweep leaves them alone and a second adopt waits for the first. */
+  private readonly adopting = new Map<string, Promise<unknown>>();
+
+  /**
+   * A query's result (POST /results) becomes an artifact: pinned where it
+   * is, its table renamed. No row is copied. A result adopted once already
+   * (the same result saved twice) is copied first, file to file, so that no
+   * two artifacts share one file and deleting one never takes the other's
+   * rows with it. Only a result can be adopted.
+   */
+  async adopt(fileId: string, tableName: string | undefined, requester: Requester): Promise<FileManifest> {
+    const before = this.adopting.get(fileId);
+    if (before) await before.catch(() => {});
+    const running = this.adoptNow(fileId, tableName, requester);
+    this.adopting.set(fileId, running);
+    try {
+      return await running;
+    } finally {
+      if (this.adopting.get(fileId) === running) this.adopting.delete(fileId);
+    }
+  }
+
+  private async adoptNow(fileId: string, tableName: string | undefined, requester: Requester): Promise<FileManifest> {
+    const record = await this.getOwnedRecord(fileId, requester, { touch: false });
+    if (!record.result) throw new FileStoreError(400, "Only a query's result can be adopted; this file is not one.");
+    const current = record.manifest.tables[0];
+    if (!current || record.manifest.tables.length !== 1) throw new FileStoreError(422, "This result has no single table to adopt.");
+    const requested = typeof tableName === "string" ? tableName : "";
+    const safe = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(requested) ? requested : "data";
+
+    // Already adopted: a copy of its file becomes the new artifact.
+    let targetId = fileId;
+    let dbPath = record.dbPath;
+    let uploadPath = record.uploadPath;
+    const copy = record.pinned === true;
+    if (copy) {
+      const storage = await this.storage();
+      if (storage.freeBytes !== null && storage.freeBytes < this.cfg.minFreeBytes) {
+        throw new FileStoreError(507, `The app server has ${(storage.freeBytes / 1e9).toFixed(1)} GB free, under its ${(this.cfg.minFreeBytes / 1e9).toFixed(1)} GB floor. Free space or raise the floor before new snapshots can be taken.`);
+      }
+      targetId = randomUUID();
+      dbPath = join(this.cfg.dir, `${targetId}.duckdb`);
+      uploadPath = join(this.cfg.dir, `${targetId}.rows.json`);
+      await copyFile(record.dbPath, dbPath);
+    }
+    try {
+      let table = current;
+      if (safe !== current.name) {
+        table = await this.renameOnly(dbPath, current.name, safe);
+      } else if (copy) {
+        table = { ...current };
+      }
+      if (requested && requested !== safe) table = { ...table, sheetName: requested };
+      const manifest: FileManifest = {
+        ...record.manifest,
+        fileId: targetId,
+        filename: `${safe}.artifact`,
+        tables: [table],
+        ...(copy ? { createdAt: new Date().toISOString() } : {}),
+      };
+      await this.writeRecord(targetId, {
+        ...record,
+        manifest,
+        uploadPath,
+        dbPath,
+        ownerUserId: requester.userId ?? record.ownerUserId,
+        ownerOrgId: requester.orgId ?? record.ownerOrgId,
+        createdAtMs: copy ? Date.now() : record.createdAtMs,
+        pinned: true,
+        result: { keepMs: record.result.keepMs, adoptedAt: new Date().toISOString() },
+      });
+      return manifest;
+    } catch (err) {
+      if (copy) await this.removeFiles(targetId, { uploadPath, dbPath }).catch(() => {});
+      if (err instanceof FileStoreError) throw err;
+      throw new FileStoreError(422, `Could not adopt the result: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+    }
+  }
+
+  /**
+   * Rename a file's only table in place and describe it again. Someone may
+   * be reading the file at that moment (a read holds it open for a moment),
+   * so a lock is waited out a few times before it counts as a failure.
+   */
+  private async renameOnly(dbPath: string, from: string, to: string): Promise<FileTableManifest> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const inst = await DuckDBInstance.create(dbPath, this.boundsConfig());
+        try {
+          const conn = await inst.connect();
+          try {
+            await conn.run(`ALTER TABLE ${quoteIdent(from)} RENAME TO ${quoteIdent(to)}`);
+            return await this.describeTable(conn, to);
+          } finally {
+            try { conn.disconnectSync(); } catch { /* already gone */ }
+          }
+        } finally {
+          inst.closeSync();
+        }
+      } catch (err) {
+        if (attempt >= 4 || !/lock/i.test(err instanceof Error ? err.message : String(err))) throw err;
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+      }
+    }
+  }
+
+  /**
+   * Remove the results (POST /results) that were never adopted and have not
+   * been used for longer than they are kept. Nothing else is ever touched:
+   * a record must say it is a result and must not be pinned, read again
+   * just before it goes. Called by the cleanup timer; returns how many went.
+   */
+  async sweepExpiredResults(now = Date.now()): Promise<number> {
+    let entries: string[];
+    try {
+      entries = await readdir(this.cfg.dir);
+    } catch {
+      return 0;
+    }
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      const id = entry.slice(0, -5);
+      if (!isSafeId(id) || this.adopting.has(id)) continue;
+      const expired = (r: FileRecord | null): r is FileRecord =>
+        !!r && !!r.result && r.pinned !== true && typeof r.result.keepMs === "number" && now - r.createdAtMs > r.result.keepMs;
+      if (!expired(await this.readRecord(id).catch(() => null))) continue;
+      const again = await this.readRecord(id).catch(() => null);
+      if (!expired(again) || this.adopting.has(id)) continue;
+      await this.removeFiles(id, again);
+      removed++;
+    }
+    return removed;
   }
 
   /**
@@ -1505,7 +1796,7 @@ export class FileStore {
         if (cells > maxCells) {
           throw new FileStoreError(
             422,
-            `This workbook would be too large to build on this server: ${cells.toLocaleString("en-US")} cells over ${sheets.length} sheet${sheets.length === 1 ? "" : "s"}; the limit here is ${maxCells.toLocaleString("en-US")}. Nothing was saved. Save the full list as a table instead (it has no such limit and downloads as a CSV file), or narrow the workbook to fewer rows or columns, or split it into several workbooks.`,
+            `This workbook would be too large to build on this server: ${cells.toLocaleString("en-US")} cells over ${sheets.length} sheet${sheets.length === 1 ? "" : "s"}; the limit here is ${maxCells.toLocaleString("en-US")}. Nothing was saved. Save the full list as a table instead (it has no such limit and downloads as a CSV file), or narrow the workbook to fewer rows or columns, or aggregate it.`,
           );
         }
         const wb = buildWorkbook(sheets, { theme: spec.theme });
@@ -1606,7 +1897,7 @@ export class FileStore {
       if (err instanceof FileStoreError && err.statusCode === 422 && /more rows than can be read whole/.test(err.message)) {
         throw new FileStoreError(
           422,
-          `This source has more than a workbook sheet can take from one query (${DOC_SOURCE_MAX_ROWS.toLocaleString("en-US")} rows or ${DOC_SOURCE_MAX_BYTES / (1024 * 1024)} MB). Nothing was saved. Narrow the query, or split it across sheets.`,
+          `This source has more than a workbook sheet can take from one query (${DOC_SOURCE_MAX_ROWS.toLocaleString("en-US")} rows or ${DOC_SOURCE_MAX_BYTES / (1024 * 1024)} MB). Nothing was saved. Narrow the query (a period, a region) or aggregate it.`,
         );
       }
       throw err;
@@ -2150,6 +2441,7 @@ export class FileStore {
   private async getOwnedRecord(
     fileId: string,
     requester: Requester,
+    opts: { touch?: boolean } = {},
   ): Promise<FileRecord> {
     let record: FileRecord;
     try {
@@ -2184,7 +2476,10 @@ export class FileStore {
     // artifact fetches one dataset per section at once, so opening one had
     // several readers racing several writers on the same file; the loser parsed
     // a half-written record and, before the fix above, reported it as 404.
-    if (!record.pinned) {
+    //
+    // Not when the caller is about to write the record itself (adopting a
+    // result): two writes of one record at once can leave the older one.
+    if (!record.pinned && opts.touch !== false) {
       record.createdAtMs = Date.now();
       void this.writeRecord(fileId, record).catch(() => {});
     }

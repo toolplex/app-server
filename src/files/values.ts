@@ -18,6 +18,23 @@ export class FileStoreError extends Error {
   }
 }
 
+/**
+ * Text that is a plain number as written: no leading zeros (a code such as
+ * "0222" is not one), at most fifteen digits before the point (what a
+ * number holds exactly), and not a whole number of twelve digits or more,
+ * which written out as text is nearly always a barcode or an account number.
+ * The rule plainNumbersFromText (store.ts) and a query result's columns
+ * (../analytics/results.ts) decide by.
+ */
+const PLAIN_NUMBER_TEXT = /^-?(0|[1-9]\d{0,14})(\.\d+)?$/;
+const LOOKS_LIKE_A_CODE = /^-?\d{12,}$/;
+export function isPlainNumberText(s: string): boolean {
+  return PLAIN_NUMBER_TEXT.test(s) && !LOOKS_LIKE_A_CODE.test(s);
+}
+
+/** A column type a caller may name: letters, digits and the punctuation of DECIMAL(18, 2) or VARCHAR[]. Never anything that could end the statement. */
+export const SQL_TYPE_NAME = /^[A-Z][A-Z0-9_ (),[\]]{0,60}$/;
+
 /** Append-only UTF-8 text file with awaited writes, so memory stays at one chunk. */
 export function lineWriter(path: string): {
   write: (text: string) => Promise<void>;

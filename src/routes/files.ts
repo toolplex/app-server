@@ -8,6 +8,13 @@ import { readUserHeaders, readOrgHeader } from "../user.js";
 import { FileStore, FileStoreError, type Requester } from "../files/store.js";
 import type { XlsxDocSpec } from "../files/documents.js";
 
+/**
+ * The body limit of the routes that take rows inline (POST /artifacts,
+ * POST /documents): what the ToolPlex API itself accepts. The host's own
+ * default (1 MB in Fastify) refused saves the API had let through.
+ */
+const JSON_BODY_LIMIT = 16 * 1024 * 1024;
+
 /** The desktop's page-data contract, shared by /rows and /export:
  *  sort=key,dir and column filters as _cf_<col>__<op>=value. */
 function parseRowsQuery(q: Record<string, string>): {
@@ -206,25 +213,48 @@ export function registerFileRoutes(
 
   // POST /artifacts — materialize JSON rows into a pinned DuckDB snapshot.
   //
-  // Three body shapes:
+  // Four body shapes:
   //   { tableName?, rows[] }   single dataset (original; still the common case)
-  //   { datasets: [{ name, rows[] }, …] }   several, for composite artifacts
+  //   { datasets: [{ name, rows[] } | { name, fromFile: { fileId, table? } }, …] }
+  //       several, for composite artifacts; a `fromFile` dataset is a table of
+  //       a file already here (a query's result, the previous version),
+  //       copied database to database
   //   { tableName?, source: { fileId, sql } }   the result of a read-only query
   //       over an existing file, streamed server-side (an attachment → report)
+  //   { adopt: { fileId, tableName? } }   a query's result (POST /results)
+  //       becomes the artifact where it is: pinned, its table renamed
   //
   // With `datasets`, ORDER MATTERS: the first is what a client that doesn't
   // understand sections will render, because `selectTable` defaults to
   // tables[0]. Put the primary dataset first.
+  //
+  // Rows sent inline may be large: the body limit is 16 MB (the host's own
+  // default of 1 MB refused saves the API had accepted).
   fastify.post<{
     Body: {
       tableName?: string;
       rows?: Record<string, unknown>[];
-      datasets?: { name?: string; rows?: Record<string, unknown>[] }[];
+      datasets?: { name?: string; rows?: Record<string, unknown>[]; fromFile?: { fileId?: string; table?: string } }[];
       source?: { fileId?: string; sql?: string };
+      adopt?: { fileId?: string; tableName?: string };
     };
   }>(
     "/artifacts",
+    { bodyLimit: JSON_BODY_LIMIT },
     async (request, reply) => {
+      const adopt = request.body?.adopt;
+      if (adopt !== undefined) {
+        if (!adopt || typeof adopt.fileId !== "string" || !adopt.fileId) {
+          return reply.code(400).send({ error: "'adopt' must include a 'fileId' string." });
+        }
+        const manifest = await store.adopt(
+          adopt.fileId,
+          typeof adopt.tableName === "string" ? adopt.tableName : request.body?.tableName,
+          requesterOf(request),
+        );
+        return reply.send({ manifest });
+      }
+
       const source = request.body?.source;
       if (source) {
         if (typeof source.fileId !== "string" || typeof source.sql !== "string") {
@@ -245,16 +275,23 @@ export function registerFileRoutes(
         if (datasets.length === 0) {
           return reply.code(400).send({ error: "'datasets' must not be empty." });
         }
-        const bad = datasets.findIndex((d) => !d || !Array.isArray(d.rows));
+        const fromFile = (d: (typeof datasets)[number]) => !!d && !!d.fromFile && typeof d.fromFile === "object";
+        const bad = datasets.findIndex((d) => !d || (!Array.isArray(d.rows) && !fromFile(d)));
         if (bad !== -1) {
           return reply
             .code(400)
-            .send({ error: `datasets[${bad}] must include a 'rows' array.` });
+            .send({ error: datasets[bad]?.fromFile !== undefined ? `datasets[${bad}].fromFile must include a 'fileId' string.` : `datasets[${bad}] must include a 'rows' array.` });
+        }
+        const badFile = datasets.findIndex((d) => fromFile(d) && (typeof d.fromFile!.fileId !== "string" || !d.fromFile!.fileId));
+        if (badFile !== -1) {
+          return reply.code(400).send({ error: `datasets[${badFile}].fromFile must include a 'fileId' string.` });
         }
         const manifest = await store.materializeDatasets(
           datasets.map((d, i) => ({
             name: d.name || (i === 0 ? "data" : `data${i + 1}`),
-            rows: d.rows as Record<string, unknown>[],
+            ...(fromFile(d)
+              ? { fromFile: { fileId: d.fromFile!.fileId as string, ...(typeof d.fromFile!.table === "string" ? { table: d.fromFile!.table } : {}) } }
+              : { rows: d.rows as Record<string, unknown>[] }),
           })),
           requesterOf(request),
         );
@@ -282,6 +319,7 @@ export function registerFileRoutes(
   // snapshot. The agent never emits OOXML — see files/documents.ts.
   fastify.post<{ Body: { spec?: XlsxDocSpec } }>(
     "/documents",
+    { bodyLimit: JSON_BODY_LIMIT },
     async (request, reply) => {
       const spec = request.body?.spec;
       if (!spec || typeof spec !== "object") {

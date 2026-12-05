@@ -7,7 +7,7 @@
  */
 
 import assert from "node:assert";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import ExcelJS from "exceljs";
@@ -560,6 +560,83 @@ async function main(): Promise<void> {
       check("and not over a limit of fourteen", (await tryFill()) === "");
     } finally {
       await rm(dir4, { recursive: true, force: true });
+    }
+
+    // Query results (POST /results): a result loads with its columns' types, is adopted where it
+    // is, is copied when adopted a second time, and is copied database to database into a composite.
+    {
+      const records = async () => (await readdir(dir)).filter((e) => /^[0-9a-f-]{36}\.json$/.test(e)).length;
+      const stage = async (rows: Record<string, unknown>[]) => {
+        const path = await store.stagingPath();
+        await writeFile(path, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+        return path;
+      };
+      const columns = [
+        { name: "store", type: "VARCHAR" },
+        { name: "sold", type: "BIGINT" },
+        { name: "day", type: "DATE" },
+        { name: "amount", type: "DECIMAL(12,2)" },
+        { name: "code", type: "VARCHAR" },
+      ];
+      const rows = [
+        { store: "Alpha", sold: "100", day: "2026-10-05", amount: "1250.10", code: "0222" },
+        { store: "Beta", sold: "250", day: "2026-10-06", amount: "", code: "0300" },
+        { store: "it's", sold: null, day: "infinity", amount: "7", code: null },
+      ];
+      const staged = await stage(rows);
+      const res = await store.materializeResult({ path: staged, rowCount: 3, columns }, requester, { keepMs: 60 * 60_000, waitMs: 5000 });
+      const types = Object.fromEntries(res.tables[0].columns.map((c) => [c.name, c.type]));
+      check("a result keeps its declared types", types.sold === "BIGINT" && types.day === "DATE" && types.amount === "DECIMAL(12,2)" && types.code === "VARCHAR");
+      check("a result is one table named data", res.tables.length === 1 && res.tables[0].name === "data" && res.tables[0].rowCount === 3);
+      check("the staged file is gone once loaded", await stat(staged).then(() => false, () => true));
+      const loaded = await store.query(res.fileId, "SELECT CAST(day AS VARCHAR) AS d, amount, code FROM data ORDER BY store", requester);
+      check("a value that looks like a date is not read as one, and text that is a code stays text", JSON.stringify(loaded.rows.map((r) => r.code)) === JSON.stringify(["0222", "0300", null]) && loaded.rows[2].d === "infinity");
+      check("empty text in a column of figures is no value", loaded.rows[1].amount === null);
+
+      const adopted = await store.adopt(res.fileId, "stores", requester);
+      check("adopt keeps the file where it is", adopted.fileId === res.fileId && adopted.filename === "stores.artifact");
+      check("adopt renames the table", adopted.tables[0].name === "stores" && adopted.tables[0].rowCount === 3);
+      check("an adopted result is read under its new name", Number((await store.query(res.fileId, "SELECT sum(sold) AS s FROM stores", requester)).rows[0].s) === 350);
+      check("an adopted result is never swept, however long it has not been used", (await store.sweepExpiredResults(Date.now() + 365 * 86_400_000)) === 0 && (await store.getManifest(res.fileId, requester)).fileId === res.fileId);
+
+      const again = await store.adopt(res.fileId, "stores again", requester);
+      check("a result adopted twice is copied, so no two artifacts share a file", again.fileId !== res.fileId && again.tables[0].name === "data" && again.tables[0].sheetName === "stores again");
+      await store.delete(again.fileId, requester);
+      check("deleting the copy leaves the first", Number((await store.query(res.fileId, "SELECT count(*) AS c FROM stores", requester)).rows[0].c) === 3);
+      const notAResult = await store.adopt(src.fileId, "x", requester).then(() => "", (e) => `${(e as FileStoreError).statusCode} ${(e as Error).message}`);
+      check("only a result can be adopted", /^400 Only a query's result can be adopted/.test(notAResult));
+
+      const composite = await store.materializeDatasets(
+        [{ name: "summary", rows: [{ total: 350 }] }, { name: "detail", fromFile: { fileId: res.fileId, table: "stores" } }],
+        requester,
+      );
+      const detail = composite.tables.find((t) => t.name === "detail");
+      check("a composite holds rows sent inline and a table copied from a file", composite.tables.map((t) => t.name).join() === "summary,detail" && detail?.rowCount === 3);
+      check("a copied table keeps its types", detail?.columns.find((c) => c.name === "amount")?.type === "DECIMAL(12,2)" && detail?.columns.find((c) => c.name === "day")?.type === "DATE");
+      check("the copy is read like any table", Number((await store.query(composite.fileId, "SELECT sum(sold) AS s FROM detail", requester)).rows[0].s) === 350);
+      const foreign = await store.materializeDatasets([{ name: "d", fromFile: { fileId: res.fileId } }], { orgId: "another-org" }).then(() => "", (e) => String((e as FileStoreError).statusCode));
+      check("a file of another organization cannot be copied", foreign === "404");
+      const before = await records();
+      const unknownSheet = await store.materializeDatasets([{ name: "d", fromFile: { fileId: res.fileId, table: "nope" } }], requester).then(() => "", (e) => (e as Error).message);
+      check("a table the file does not have is refused, and nothing is made", /Sheet "nope" not found/.test(unknownSheet) && (await records()) === before);
+
+      const unadopted = await store.materializeResult({ path: await stage([{ a: "1" }]), rowCount: 1, columns: [{ name: "a", type: "BIGINT" }] }, requester, { keepMs: 60 * 60_000, waitMs: 5000 });
+      check("an unadopted result is kept while its time lasts", (await store.sweepExpiredResults(Date.now() + 30 * 60_000)) === 0);
+      const swept = await store.sweepExpiredResults(Date.now() + 2 * 60 * 60_000);
+      check("an unadopted result is removed once its time is up, and nothing else is", swept === 1 && (await store.getManifest(unadopted.fileId, requester).then(() => false, () => true)) && (await store.getManifest(res.fileId, requester)).fileId === res.fileId && (await store.getManifest(src.fileId, requester)).fileId === src.fileId);
+
+      const count = await records();
+      const databases = async () => (await readdir(dir)).filter((e) => e.endsWith(".duckdb")).length;
+      const dbCount = await databases();
+      const badStage = await stage([{ sold: "12" }, { sold: "twelve" }]);
+      const bad = await store.materializeResult({ path: badStage, rowCount: 2, columns: [{ name: "sold", type: "BIGINT" }] }, requester, { keepMs: 60_000, waitMs: 5000 }).then(() => "", (e) => `${(e as FileStoreError).statusCode} ${(e as Error).message}`);
+      check("a value that does not fit its column's type fails the whole result, by name", /^422 Column "sold" could not be held as BIGINT/.test(bad));
+      check("and leaves nothing behind", (await records()) === count && (await databases()) === dbCount && (await stat(badStage).then(() => false, () => true)));
+      const short = await store.materializeResult({ path: await stage([{ a: "1" }]), rowCount: 2, columns: [{ name: "a", type: "VARCHAR" }] }, requester, { keepMs: 60_000, waitMs: 5000 }).then(() => "", (e) => (e as Error).message);
+      check("a result that does not load whole is refused", /did not load whole \(1 of 2 rows\)/.test(short) && (await records()) === count && (await databases()) === dbCount);
+      const empty = await store.materializeResult({ path: await stage([]), rowCount: 0, columns: [{ name: "Store Name", type: "VARCHAR" }, { name: "n", type: "BIGINT" }] }, requester, { keepMs: 60_000, waitMs: 5000 });
+      check("a result with no rows is a table with its columns", empty.tables[0].rowCount === 0 && empty.tables[0].columns.map((c) => `${c.name} ${c.type}`).join() === "Store Name VARCHAR,n BIGINT");
+      await store.delete(empty.fileId, requester);
     }
 
     // The comparison itself, and the reading of the XML, where a slip would let a difference through.
