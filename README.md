@@ -90,6 +90,61 @@ All routes require `Authorization: Bearer <token>` matching the configured `auth
 }
 ```
 
+### Filters
+
+```typescript
+filters: [
+  { key: 'month', type: 'dropdown', options_source: 'months' },    // one value
+  { key: 'region', type: 'dropdown', options: ['North', 'South', 'East', 'West'],
+    multiple: true,                       // several values may be picked
+    default: ['North', 'South'],          // a list only with multiple
+    max_selected: 10,                     // 1–100, default 50
+    presets: [{ label: 'Coast', values: ['East', 'West'] }] },    // shortcuts that pick a set
+  { key: 'period', type: 'month-range' },  // sends period_from / period_to
+]
+```
+
+**Several values** (`multiple: true`, dropdowns only). Filter values still
+arrive as one string per key; a list is written as one canonical string:
+
+| Picked | Your handler receives |
+|--------|-----------------------|
+| nothing (All) | `""`, or the key is absent |
+| `North` | `"North"` |
+| `[Unassigned]` (one value that starts with `[`) | `'["[Unassigned]"]'` |
+| `South`, `North`, `North` | `'["North","South"]'` (de-duplicated, sorted) |
+
+Read it with `filterList(filters, 'region')`, which gives `[]`, `['North']`
+or `['North', 'South']` (see Handler Contracts). A handler that still
+compares the whole string with one value finds nothing for two or more
+values: no rows, never a wrong total. While `NODE_ENV` is not `production`,
+the server logs a warning the first time a resource returns no rows for
+several values of a filter, asking whether its handler reads `filterList`.
+
+A request is refused with 400 when a filter declared `multiple` holds more
+than `max_selected` values, a value longer than 500 characters, more than
+4,000 characters in all, or starts with `[` without being a JSON list of
+text. Sending a key twice (`?region=North&region=South`) is not a list: the
+last one wins, as it always has. Once any page declares a key `multiple`,
+that key is read this way on every route; a single-value filter elsewhere
+with the same key sends one plain value, which reads back as itself.
+
+Clients receive a `multiple` filter with `max_selected`, every starting value
+in `default_values`, and `default` as one string only when there is exactly
+one starting value or the filter is `required` (then the first one written).
+A client that predates `multiple`, or a server without the
+`multiValueFilters` capability, shows an ordinary single dropdown and sends
+one plain value, so its data stays right. Pages without `multiple` are sent
+exactly as declared.
+
+**Months and Year.** There is no month multi-select type. Use a
+`multiple` dropdown whose `options_source` returns `{ value: '03', label:
+'Mar' }` beside a separate Year dropdown, the way a spreadsheet's Year and
+Month slicers work together (`year IN (…) AND month IN (…)`); or values like
+`'2026-03'` for particular months across years. Presets (`Q1`–`Q4`, `H1`,
+`H2`) are optional shortcuts on the same control. `month-range` stays for a
+continuous period.
+
 ### Sections
 
 Sections render top-to-bottom. Wrap sections in an array for side-by-side layout using a 12-column grid:
@@ -188,6 +243,40 @@ order_detail: {
 **Action** — receives `{ ids, params, filters }`, returns `{ affected, message?, data? }`. `ids` can be empty for global actions.
 
 **Context** — receives `{ filters?, selection? }`, returns `{ summary, selection?, suggestions? }`. Used by the ToolPlex agent to understand what's on screen.
+
+**Filters with several values.** `filters` holds one string per key; for a
+filter declared `multiple`, read the list with `filterList`, and turn it into
+SQL with `sqlIn`, which binds every value as a parameter:
+
+```typescript
+import { filterList, sqlIn } from '@toolplex/app-server';
+
+fetch: async ({ filters, page, pageSize }) => {
+  const regions = filterList(filters, 'region');   // [] is All
+  const where = sqlIn('region', regions, 'duckdb'); // region IN (?, ?), or 1=1
+  const rows = await db.all(
+    `SELECT * FROM sales WHERE ${where.sql} ORDER BY id LIMIT ? OFFSET ?`,
+    [...where.params, pageSize, (page - 1) * pageSize],
+  );
+  // ...
+}
+```
+
+`sqlIn(column, values, dialect, firstParam = 1)` returns `{ sql, params }`:
+`region IN (?, ?)` with one parameter per value for `'sqlite'` and
+`'duckdb'`; `region = ANY($n::text[])` with the list as one parameter for
+`'postgres'`, numbered from `firstParam` (the column is compared as text);
+`1=1` with no parameters when the list is empty, so with postgres the next
+placeholder number is `firstParam + params.length`. The column is written
+into the SQL as given, so it must be a plain name (`region` or `s.region`);
+anything else throws.
+
+Also exported: `encodeFilterValues(values)` (for a `PageLink`'s `filters`,
+say), `decodeFilterValues(raw)`, `normalizeFilterValue(input, maxSelected?)`,
+`normalizeFilterBag(filters, multiKeys)`, `multiValueKeys(pages)`,
+`FilterValueError` (`statusCode` 400, `code`) and `FILTER_VALUE_LIMITS`.
+Every client implements the same rules, checked against the shared vectors
+in `test/filter-values.vectors.json`.
 
 ## File Attachments (smart CSV/XLSX handling)
 
@@ -696,7 +785,10 @@ what is selected are run by the database over every row. A page filter whose
 key is a column must equal it; `<column>_from` and `<column>_to` bound it
 (what the date-range and month-range filters send; a day or a month means
 all of it); `q` searches your own values, the file name and the record's
-group. What a filter's
+group. A filter declared `multiple` matches a row whose column equals any of
+its values, each compared as one value would be (so `2026-03` on a date
+column is all of March); several values cannot bound a range or be searched
+for, and match nothing on `<column>_from`, `<column>_to` or `q`. What a filter's
 value cannot mean for its column matches nothing. The page reports when its
 records last changed, so alerts on it are checked when something is
 approved, and an alert's snapshot has the tables' own column types. A page
@@ -905,7 +997,13 @@ The plugin validates configuration at startup. Misconfigurations throw immediate
 @toolplex/app-server configuration errors:
   - Page "orders": table section with source "orders" is missing required "rowKey"
   - Page "orders": references action "approve" but no action handler is defined
+  - Page "orders", filter "region": "multiple" is for dropdown filters only (this one is "text")
 ```
+
+A filter's `multiple`, `max_selected`, list `default` and `presets` are
+checked here too: each needs `multiple: true` on a dropdown; `max_selected`
+is 1–100; starting values and presets stay within `max_selected` and the
+length limits, and within `options` when the options are listed.
 
 Fetch and action handler responses are validated at runtime — missing `rows`, wrong `total` type, etc.
 
