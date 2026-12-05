@@ -13,6 +13,22 @@ export type { AnalyticsConfig, AnalyticsDialect, AnalyticsTable, AnalyticsColumn
 // req.columnFilters into their query layer's WHERE clause instead.
 export { applyColumnFilters } from "./utils/columnFilters.js";
 
+// Several values for one filter key (a dropdown with `multiple: true`):
+// one canonical string per key on the wire; handlers read the list with
+// filterList and may turn it into SQL with sqlIn.
+export {
+  encodeFilterValues,
+  decodeFilterValues,
+  filterList,
+  normalizeFilterValue,
+  normalizeFilterBag,
+  multiValueKeys,
+  sqlIn,
+  FilterValueError,
+  FILTER_VALUE_LIMITS,
+} from "./filterValues.js";
+export type { FilterValueErrorCode, MultiValueKeys, SqlInDialect } from "./filterValues.js";
+
 export type {
   AppDefinition,
   AppKind,
@@ -53,6 +69,7 @@ export type {
   TextSection,
   Column,
   Filter,
+  FilterPreset,
   Action,
   ActionCondition,
   ActionInput,
