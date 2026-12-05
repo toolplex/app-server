@@ -1423,13 +1423,15 @@ export class FileStore {
    * failure nothing is left.
    */
   async materializeResult(
-    staged: { path: string; rowCount: number; columns: Array<{ name: string; type: string }>; notes?: string[] },
+    /** `inferred`: the type was guessed from the values, not declared; a guess that does not fit leaves the column as text. */
+    staged: { path: string; rowCount: number; columns: Array<{ name: string; type: string; inferred?: boolean }>; notes?: string[] },
     requester: Requester,
     opts: { keepMs: number; waitMs: number; signal?: AbortSignal },
   ): Promise<FileManifest> {
     const fileId = randomUUID();
     const dbPath = join(this.cfg.dir, `${fileId}.duckdb`);
     const uploadPath = join(this.cfg.dir, `${fileId}.rows.json`);
+    const notes = [...(staged.notes ?? [])];
     let release: (() => void) | null = null;
     try {
       if (staged.columns.length === 0) {
@@ -1478,6 +1480,11 @@ export class FileStore {
               await conn.run(`ALTER TABLE data ALTER COLUMN ${col} SET DATA TYPE ${type} USING CAST(NULLIF(TRIM(${col}), '') AS ${type})`);
             } catch (err) {
               const why = err instanceof Error ? err.message.split("\n")[0] : String(err);
+              if (c.inferred) {
+                // A guess, not what the database said: the column stays text.
+                notes.push(`Column "${c.name}" is kept as text: its values looked like ${type} but not all of them are.`);
+                continue;
+              }
               throw new FileStoreError(422, `Column "${c.name}" could not be held as ${type}: ${why}. Nothing was saved.`);
             }
           }
@@ -1495,7 +1502,7 @@ export class FileStore {
         kind: "csv",
         sizeBytes: (await stat(dbPath)).size,
         tables: [table],
-        ...(staged.notes && staged.notes.length > 0 ? { notes: staged.notes } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
         createdAt: new Date().toISOString(),
       };
       await this.writeRecord(fileId, {

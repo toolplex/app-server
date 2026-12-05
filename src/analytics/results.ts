@@ -79,7 +79,7 @@ interface Job extends ResultJob {
 }
 
 /** What the values of a column have been, to decide its type once all are in. */
-type Kind = "number" | "plain" | "text" | "bool" | "time" | "big" | "other";
+type Kind = "number" | "plain" | "date" | "stamp" | "zoned" | "text" | "bool" | "time" | "big" | "other";
 interface Column {
   name: string;
   declared?: string;
@@ -255,7 +255,7 @@ export class ResultRunner {
     signal: AbortSignal,
     room: number,
     deadline: number,
-  ): Promise<{ rowCount: number; columns: Array<{ name: string; type: string }>; notes: string[] }> {
+  ): Promise<{ rowCount: number; columns: Array<{ name: string; type: string; inferred?: true }>; notes: string[] }> {
     const columns: Column[] = [];
     const byKey = new Map<string, Column>();
     const used = new Set<string>();
@@ -330,7 +330,7 @@ export class ResultRunner {
       if (!ended) void Promise.resolve().then(() => iterator.return?.()).catch(() => {});
     }
     const notes: string[] = [];
-    return { rowCount: rows, columns: columns.map((c) => ({ name: c.name, type: typeOf(c, notes) })), notes };
+    return { rowCount: rows, columns: columns.map((c) => ({ name: c.name, ...typeOf(c, notes) })), notes };
   }
 
   /**
@@ -443,14 +443,16 @@ function asText(v: unknown, c: Column): string | null {
           c.kinds.add("plain");
           if (s.includes(".")) c.integral = false;
         } else {
-          c.kinds.add("text");
+          c.kinds.add(dateKind(s));
         }
       }
       return s;
     }
     case "number":
       c.kinds.add("number");
-      if (!Number.isSafeInteger(v)) c.integral = false;
+      // A whole number past 2^53 has lost digits already, but is still a
+      // whole number: BIGINT, as rows sent inline are read.
+      if (!Number.isInteger(v) || Math.abs(v) >= 2 ** 63) c.integral = false;
       return String(v);
     case "bigint":
       c.kinds.add("big");
@@ -477,13 +479,35 @@ function asText(v: unknown, c: Column): string | null {
  * path uses (no leading zeros, nothing that reads as a code), are numbers;
  * a column with anything else in it is text.
  */
-function typeOf(c: Column, notes: string[]): string {
-  if (c.declared) return c.declared;
+function typeOf(c: Column, notes: string[]): { type: string; inferred?: true } {
+  if (c.declared) return { type: c.declared };
   const k = c.kinds;
-  if (k.size === 0) return "VARCHAR";
-  if ([...k].every((x) => x === "number" || x === "plain" || x === "big")) return c.integral ? (c.huge ? "HUGEINT" : "BIGINT") : "DOUBLE";
-  if (k.size === 1 && k.has("bool")) return "BOOLEAN";
-  if (k.size === 1 && k.has("time")) return "TIMESTAMP WITH TIME ZONE";
+  const only = (...kinds: Kind[]) => k.size > 0 && [...k].every((x) => kinds.includes(x));
+  const guess = (type: string) => ({ type, inferred: true as const });
+  if (k.size === 0) return { type: "VARCHAR" };
+  if (only("number", "plain", "big")) return guess(c.integral ? (c.huge ? "HUGEINT" : "BIGINT") : "DOUBLE");
+  if (only("bool")) return guess("BOOLEAN");
+  // Dates and times written as text, as rows sent inline are read: a day is
+  // a DATE, a day and a time a TIMESTAMP; with a zone (or a Date) the moment
+  // is kept, as a TIMESTAMP WITH TIME ZONE.
+  if (only("date")) return guess("DATE");
+  if (only("date", "stamp")) return guess("TIMESTAMP");
+  if (only("time", "zoned")) return guess("TIMESTAMP WITH TIME ZONE");
   if (k.has("text") && (k.has("number") || k.has("big"))) notes.push(`Column "${c.name}" mixes numbers and text; it is stored as text.`);
-  return "VARCHAR";
+  return { type: "VARCHAR" };
+}
+
+const DAY = /^(\d{4})-(\d{2})-(\d{2})/;
+const STAMP = /^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}(?::?\d{2})?)?$/;
+
+/** What a piece of text that is not a plain number is: a day, a day and a time (with a zone or not), or text. Only real days and times count. */
+function dateKind(s: string): Kind {
+  const day = DAY.exec(s);
+  if (!day) return "text";
+  const [y, m, d] = [Number(day[1]), Number(day[2]), Number(day[3])];
+  if (m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return "text";
+  if (s.length === 10) return "date";
+  const t = STAMP.exec(s);
+  if (!t || Number(t[1]) > 23 || Number(t[2]) > 59 || Number(t[3] ?? 0) > 59) return "text";
+  return t[4] ? "zoned" : "stamp";
 }

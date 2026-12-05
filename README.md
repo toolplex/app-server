@@ -383,9 +383,10 @@ boundary is your check and a transaction that cannot write.
 **`stream`** runs one query and yields its result in batches of
 `{ columns?, rows }`. It must read inside a transaction that cannot write,
 stop at `timeoutMs`, and stop when `signal` is aborted. Give the columns
-with the first batch, even when it has no rows. A column's `type`, when
-given, is a DuckDB type name (`BIGINT`, `DECIMAL(12,2)`, `DATE`); leave it
-out when unsure. Ending without an error means every row was handed over.
+with the first batch, even when it has no rows. **Declare each column's
+`type` whenever your database knows it**, as a DuckDB type name (`BIGINT`,
+`DECIMAL(12,2)`, `DATE`): a column without one is typed from its values,
+which is a guess. Ending without an error means every row was handed over.
 
 For Postgres, `postgresCursorResults(pool, { timeoutMs? })` does all of
 that with your own pool (anything with node-postgres's `connect()`,
@@ -400,11 +401,15 @@ DuckDB types (a `numeric` with no precision is decided by its values).
 
 How a column gets its type: the type the stream declared, applied with a
 `CAST`, so a value that does not fit fails the whole result with the
-column's name; otherwise numbers are numbers, and text that is a plain
-number (no leading zeros, at most fifteen digits before the point, not a
-whole number of twelve digits or more, which is taken for a code) makes a
-column of numbers, by the same rule as rows sent inline; true/false is a
-boolean; a `Date` is a timestamp with time zone; anything else is text.
+column's name. A column with no declared type gets the type the same rows
+get when they are saved inline: numbers are numbers (whole ones `BIGINT`,
+others `DOUBLE`), and so is text that is a plain number (no leading zeros,
+at most fifteen digits before the point, not a whole number of twelve
+digits or more, which is taken for a code); `2026-10-01` is a `DATE`,
+`2026-10-01 08:15:00` a `TIMESTAMP`; a `Date`, or a time written with its
+zone, a timestamp with time zone; true/false a boolean; anything else, or a
+column whose values do not all agree, is text. A guessed type the values
+turn out not to fit leaves the column as text, with a note.
 
 ### Endpoints
 

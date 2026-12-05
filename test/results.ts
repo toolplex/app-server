@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 import Fastify from "fastify";
 
-import { FileStore, type IngestQueue } from "../src/files/store.js";
+import { FileStore, plainNumbersFromText, type IngestQueue } from "../src/files/store.js";
 import { registerFileRoutes } from "../src/routes/files.js";
 import { registerResultRoutes } from "../src/routes/results.js";
 import { ResultRunner } from "../src/analytics/results.js";
@@ -365,6 +365,46 @@ try {
     const all = await Promise.all([1, 2, 3].map(() => t.post("SELECT a FROM t")));
     assert.deepEqual(all.map((r) => r.statusCode), [200, 200, 200]);
     assert.equal(new Set(all.map((r) => r.json().result.fileId)).size, 3);
+    await t.close();
+  }
+
+  // 11. A stream that declares no types (as a SQLite database's may not): each column gets the type
+  //     the same rows get when they are saved inline, and a guess that does not fit is text, not a refusal.
+  {
+    const seen: Seen = { sql: [], closed: 0, signals: [] };
+    const rows = [
+      { store: "Alpha", day: "2026-10-01", at: "2026-10-01 08:15:00", qty: 12, amount: 1250.1, code: "0222", ean: "4800016644290", sku: "1250", flag: 1, big: 9007199254740993, mixed: "12", note: "" },
+      { store: "Beta", day: "2026-10-02", at: "2026-10-02 09:00:00", qty: 0, amount: 7, code: "1250", ean: "4800016644306", sku: "3300", flag: 0, big: 2, mixed: "n/a", note: null },
+      { store: "Gamma", day: null, at: null, qty: null, amount: 0.5, code: null, ean: null, sku: "77", flag: 1, big: null, mixed: 5, note: "x" },
+    ];
+    const t = await setup({ stream: fakeStream([{ rows: rows.map((r) => ({ ...r })) }], seen) });
+    const res = await t.post("SELECT * FROM t");
+    assert.equal(res.statusCode, 200, res.body);
+    const byReference = Object.fromEntries(res.json().result.columns.map((c: { name: string; type: string }) => [c.name, c.type]));
+    const inline = await t.store.materialize("data", plainNumbersFromText(rows.map((r) => ({ ...r }))), { orgId: "org1" });
+    const inlineTypes = Object.fromEntries(inline.tables[0].columns.map((c) => [c.name, c.type]));
+    assert.deepEqual(byReference, inlineTypes, "the same types by reference as inline");
+    assert.equal(byReference.day, "DATE");
+    assert.equal(byReference.at, "TIMESTAMP");
+    assert.equal(byReference.big, "BIGINT");
+    const values = (await t.store.query(res.json().result.fileId, 'SELECT CAST(day AS VARCHAR) AS day, CAST("at" AS VARCHAR) AS "at", big FROM data ORDER BY store', { orgId: "org1" })).rows;
+    assert.deepEqual(values[0], { day: "2026-10-01", at: "2026-10-01 08:15:00", big: "9007199254740992" }); // past 2^53 a read gives the digits as text
+    // what only looks like days or times is text, and the result is still saved
+    const odd = await setup({ stream: fakeStream([{ rows: [{ day: "2026-10-01", at: "2026-10-01 08:15:00" }, { day: "2026-02-30", at: "2026-10-01 25:00:00" }] }], seen) });
+    const oddRes = await odd.post("SELECT * FROM t");
+    assert.equal(oddRes.statusCode, 200, oddRes.body);
+    assert.deepEqual(oddRes.json().result.columns.map((c: { type: string }) => c.type), ["VARCHAR", "VARCHAR"]);
+    await odd.close();
+    // a guessed type the values do not fit leaves the column as text, said in a note; a declared one refuses
+    const { writeFile } = await import("node:fs/promises");
+    const stagedGuess = await t.store.stagingPath();
+    await writeFile(stagedGuess, ['{"day":"2026-10-01"}', '{"day":"not a day"}'].join("\n") + "\n");
+    const guessed = await t.store.materializeResult({ path: stagedGuess, rowCount: 2, columns: [{ name: "day", type: "DATE", inferred: true }] }, { orgId: "org1" }, { keepMs: 60_000, waitMs: 1000 });
+    assert.equal(guessed.tables[0].columns[0].type, "VARCHAR");
+    assert.match((guessed.notes ?? []).join(" "), /Column "day" is kept as text: its values looked like DATE but not all of them are/);
+    const stagedDeclared = await t.store.stagingPath();
+    await writeFile(stagedDeclared, ['{"day":"2026-10-01"}', '{"day":"not a day"}'].join("\n") + "\n");
+    await assert.rejects(t.store.materializeResult({ path: stagedDeclared, rowCount: 2, columns: [{ name: "day", type: "DATE" }] }, { orgId: "org1" }, { keepMs: 60_000, waitMs: 1000 }), /Column "day" could not be held as DATE/);
     await t.close();
   }
 
