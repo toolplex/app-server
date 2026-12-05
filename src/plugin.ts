@@ -1,5 +1,5 @@
 import fp from "fastify-plugin";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppServerConfig } from "./types.js";
 import { validateConfig } from "./validation.js";
 import { createAuthHook } from "./auth.js";
@@ -62,6 +62,13 @@ async function appServerPlugin(
 ): Promise<void> {
   // Validate everything at startup — fail fast on misconfiguration
   validateConfig(config);
+
+  // Set before any route is registered. A route takes the error handler its
+  // scope has when the plugin's queue next loads, which is the first awaited
+  // register below (multipart, apps, files): one set at the end reached only
+  // the routes registered after that, and the others answered a handler's
+  // failure with Fastify's own body, its internal message included.
+  fastify.setErrorHandler(sendError(fastify));
 
   // Resources that read an app's records (appRecords) are given the running
   // app's query database, looked up per request so apps may start after the
@@ -250,22 +257,20 @@ async function appServerPlugin(
   // One started now, so the first query does not wait for it, and a host
   // that cannot start one is known, and said, as the server starts.
   (processes as import("./sandbox/supervisor.js").QueryProcesses | null)?.warm();
+}
 
-  // Catch handler errors and return structured responses
-  fastify.setErrorHandler(async (error: Error & { statusCode?: number }, _request, reply) => {
-    const status = error.statusCode ?? 500;
-    const message =
-      status >= 500
-        ? "Internal server error in app-server handler"
-        : error.message;
-
-    fastify.log.error(
-      { err: error, statusCode: status },
-      "app-server handler error",
-    );
-
-    return reply.code(status).send({ error: message });
-  });
+/**
+ * How a failed request is answered. A 4xx is the caller's to fix, so its
+ * words (and code, when it has one) are sent; a 5xx is ours, so its detail
+ * goes to the log and the caller is told only that the handler failed.
+ */
+function sendError(fastify: FastifyInstance) {
+  return async (error: Error & { statusCode?: number; code?: unknown }, _request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
+    const status = typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500;
+    fastify.log.error({ err: error, statusCode: status }, "app-server handler error");
+    if (status >= 500) return reply.code(status).send({ error: "Internal server error in app-server handler" });
+    return reply.code(status).send({ error: error.message, ...(typeof error.code === "string" ? { code: error.code } : {}) });
+  };
 }
 
 function hasFileInputs(config: AppServerConfig): boolean {
