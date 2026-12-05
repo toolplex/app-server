@@ -272,12 +272,6 @@ export class ResultRunner {
       columns.push(made);
       return made;
     };
-    const stopped = new Promise<never>((_, reject) => {
-      if (signal.aborted) reject(signal.reason);
-      else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
-    stopped.catch(() => {});
-
     // Opened at the first row, not before: a file still being opened when the
     // stream fails at once would be made after it had been cleared away.
     let out: ReturnType<typeof lineWriter> | null = null;
@@ -287,7 +281,7 @@ export class ResultRunner {
     let bytes = 0;
     try {
       for (;;) {
-        const next = await Promise.race([iterator.next(), stopped]);
+        const next = await untilStopped(iterator.next(), signal);
         if (next.done) {
           ended = true;
           break;
@@ -321,7 +315,7 @@ export class ResultRunner {
           throw new FileStoreError(413, `The query's result is larger than this server can hold (over ${(room / 1e9).toFixed(1)} GB written down). Nothing was saved. ${narrowOrAggregate}`, "RESULT_TOO_LARGE");
         }
         out ??= lineWriter(path);
-        await Promise.race([out.write(text), stopped]);
+        await untilStopped(out.write(text), signal);
         rows += batch.rows.length;
         job.rows = rows;
       }
@@ -357,6 +351,34 @@ export class ResultRunner {
       if (now - (j.finishedAt ?? now) > FINISHED_KEEP_MS || finished.length - i > MAX_FINISHED) this.jobs.delete(j.id);
     }
   }
+}
+
+/**
+ * `p`, or the stop's reason if the job is stopped first. The listener is
+ * removed as soon as either happens. (Racing against one promise that never
+ * settles adds a reaction to it on every call, and each reaction keeps that
+ * call's batch reachable for as long as the job is: a million rows held in
+ * memory for the ten minutes a finished job is remembered.)
+ */
+function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    p.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(v);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
 }
 
 function view(job: Job): ResultJob {
