@@ -222,13 +222,18 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/;
  * A condition that a column is one of the values, with the values as bound
  * parameters:
  *
- *   sqlite, duckdb:  region IN (?, ?)        params ["North", "South"]
- *   postgres:        region = ANY($3::text[]) params [["North", "South"]]
+ *   sqlite, duckdb:  region IN (?, ?)   params ["North", "South"]
+ *   postgres:        region = ANY($3)   params [["North", "South"]]
  *
  * No values (the filter is All) is `1=1` with no params. For postgres the
- * placeholder is `$<firstParam>` (default 1) and the column is compared as
- * text. The column is written into the SQL as given, so it must be a plain
- * name (`region` or `s.region`); anything else throws, never reaching SQL.
+ * list is one array parameter, `$<firstParam>` (default 1), with no cast:
+ * Postgres reads it as an array of the column's own type, so an integer,
+ * numeric or date column is compared as what it is (and keeps its index),
+ * and a value that is not valid for the column (`"abc"` for an integer) is a
+ * query error. This relies on the driver sending the parameter untyped, as
+ * node-postgres does. The column is written into the SQL as given, so it
+ * must be a plain name (`region` or `s.region`); anything else throws, never
+ * reaching SQL.
  */
 export function sqlIn(column: string, values: readonly string[], dialect: SqlInDialect, firstParam = 1): { sql: string; params: (string | string[])[] } {
   if (typeof column !== "string" || !IDENTIFIER.test(column)) {
@@ -244,7 +249,7 @@ export function sqlIn(column: string, values: readonly string[], dialect: SqlInD
   if (list.length === 0) return { sql: "1=1", params: [] };
   if (dialect === "postgres") {
     if (!Number.isInteger(firstParam) || firstParam < 1) throw new Error("sqlIn: firstParam must be a whole number of 1 or more");
-    return { sql: `${column} = ANY($${firstParam}::text[])`, params: [list] };
+    return { sql: `${column} = ANY($${firstParam})`, params: [list] };
   }
   return { sql: `${column} IN (${list.map(() => "?").join(", ")})`, params: list };
 }

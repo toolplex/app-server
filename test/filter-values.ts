@@ -119,8 +119,8 @@ same(
 // ── sqlIn ──────────────────────────────────────────────────────────────────
 same(sqlIn("region", ["North", "South"], "sqlite"), { sql: "region IN (?, ?)", params: ["North", "South"] }, "sqlite");
 same(sqlIn("s.region", ["North", "South", "East"], "duckdb"), { sql: "s.region IN (?, ?, ?)", params: ["North", "South", "East"] }, "duckdb");
-same(sqlIn("region", ["North", "South"], "postgres"), { sql: "region = ANY($1::text[])", params: [["North", "South"]] }, "postgres");
-same(sqlIn("region", ["North"], "postgres", 4), { sql: "region = ANY($4::text[])", params: [["North"]] }, "postgres, a later parameter");
+same(sqlIn("region", ["North", "South"], "postgres"), { sql: "region = ANY($1)", params: [["North", "South"]] }, "postgres");
+same(sqlIn("region", ["North"], "postgres", 4), { sql: "region = ANY($4)", params: [["North"]] }, "postgres, a later parameter");
 for (const d of ["sqlite", "duckdb", "postgres"] as const) same(sqlIn("region", [], d), { sql: "1=1", params: [] }, `${d}: no values is no filter`);
 for (const bad of ["region; DROP TABLE t", "region) OR (1=1", "", "1region", 'region"', "a.b.c", "region --", "re gion", "region/*", "\"region\""]) {
   assert.throws(() => sqlIn(bad, ["North"], "sqlite"), /not a plain column name/, `identifier ${JSON.stringify(bad)}`);

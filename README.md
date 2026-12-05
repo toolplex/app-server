@@ -272,12 +272,16 @@ fetch: async ({ filters, page, pageSize }) => {
 
 `sqlIn(column, values, dialect, firstParam = 1)` returns `{ sql, params }`:
 `region IN (?, ?)` with one parameter per value for `'sqlite'` and
-`'duckdb'`; `region = ANY($n::text[])` with the list as one parameter for
-`'postgres'`, numbered from `firstParam` (the column is compared as text);
-`1=1` with no parameters when the list is empty, so with postgres the next
-placeholder number is `firstParam + params.length`. The column is written
-into the SQL as given, so it must be a plain name (`region` or `s.region`);
-anything else throws.
+`'duckdb'`; `region = ANY($n)` with the list as one parameter for
+`'postgres'`, numbered from `firstParam`; `1=1` with no parameters when the
+list is empty, so with postgres the next placeholder number is
+`firstParam + params.length`. Postgres reads the list as an array of the
+column's own type (node-postgres sends parameters untyped), so the values
+are converted to that type: an integer, numeric or date column is compared
+as a number or a date and keeps its index, and a value that is not valid
+for the column (`'abc'` for an integer) is a query error. The column is
+written into the SQL as given, so it must be a plain name (`region` or
+`s.region`); anything else throws.
 
 Also exported: `encodeFilterValues(values)` (for a `PageLink`'s `filters`,
 say), `decodeFilterValues(raw)`, `normalizeFilterValue(input, maxSelected?)`,
