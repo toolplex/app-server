@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
-import type { PageDefinition, AppServerConfig } from "../types.js";
+import type { PageDefinition, AppServerConfig, Filter } from "../types.js";
 import { readUserHeaders } from "../user.js";
 import type { RecordSourceInfo } from "../apps/records/resource.js";
+import { decodeFilterValues, encodeFilterValues, maxSelectedOf } from "../filterValues.js";
 
 /**
  * Serves page definitions. Context handlers are stripped since they're
@@ -88,9 +89,22 @@ export function registerPageRoutes(
 // Strip non-serializable fields and inject the id from the config key
 // ---------------------------------------------------------------------------
 
-type SerializablePage = Omit<PageDefinition, "context"> & {
+type SerializablePage = Omit<PageDefinition, "context" | "filters"> & {
+  filters?: SerializableFilter[];
   /** Sources of this page that read an app's records, by resource name. Absent when it has none. */
   record_sources?: Record<string, RecordSourceInfo>;
+};
+
+/**
+ * A filter as clients receive it. One declared `multiple` always has
+ * `max_selected`, its starting values as `default_values`, and `default`
+ * only as a single string, which is what a client that predates `multiple`
+ * shows in its single dropdown.
+ */
+type SerializableFilter = Omit<Filter, "default"> & {
+  default?: string;
+  /** `multiple` only: every starting value, canonical (de-duplicated, sorted). */
+  default_values?: string[];
 };
 
 function buildSerializablePages(
@@ -99,6 +113,30 @@ function buildSerializablePages(
 ): SerializablePage[] {
   return Object.entries(config.pages).map(([id, page]) => {
     const { context: _context, ...rest } = page;
-    return { id, ...rest, ...(recordSources[id] ? { record_sources: recordSources[id] } : {}) };
+    const out = { id, ...rest, ...(recordSources[id] ? { record_sources: recordSources[id] } : {}) } as SerializablePage;
+    // Only a page with a `multiple` filter is sent any differently.
+    if (Array.isArray(page.filters) && page.filters.some((f) => f?.multiple === true)) out.filters = page.filters.map(serializeFilter);
+    return out;
   });
+}
+
+/**
+ * A filter without `multiple` goes out exactly as declared. One with it:
+ * `default` is sent as a string when there is exactly one starting value,
+ * or when the filter is required (its first value: a required filter needs
+ * one in an old client's single dropdown); otherwise it is left out, and an
+ * old client starts at All. Every starting value is in `default_values`.
+ */
+export function serializeFilter(filter: Filter): SerializableFilter {
+  if (filter.multiple !== true) return filter as SerializableFilter;
+  const { default: given, ...rest } = filter;
+  const authored = (given === undefined ? [] : Array.isArray(given) ? given : [given]).filter((v): v is string => typeof v === "string" && v !== "");
+  const values = decodeFilterValues(encodeFilterValues(authored));
+  const single = values.length === 1 ? values[0] : filter.required === true && authored.length > 0 ? authored[0] : undefined;
+  return {
+    ...rest,
+    ...(single !== undefined ? { default: single } : {}),
+    ...(values.length > 0 ? { default_values: values } : {}),
+    max_selected: maxSelectedOf(filter),
+  };
 }

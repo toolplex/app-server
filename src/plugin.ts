@@ -13,6 +13,7 @@ import { appRecordsOf, bindAppRecords, checkQueryPages, recordSourcesByPage, wit
 import { isRecordsQuery } from "./apps/records/kinds.js";
 import { registerAppRoutes } from "./routes/apps.js";
 import type { FileStore } from "./files/store.js";
+import { multiValueKeys } from "./filterValues.js";
 import { createRequire } from "node:module";
 
 const PKG_VERSION: string = (() => {
@@ -46,6 +47,13 @@ const CAPABILITIES = {
    * send fill_by_key to it.
    */
   documentFill: true,
+  /**
+   * A dropdown filter may declare `multiple: true`: its values arrive as one
+   * canonical string per key (see filterValues.ts), checked and refused
+   * (400) when they cannot be read or are over a limit. A client shows a
+   * multi-select only when this is present; without it, single dropdowns.
+   */
+  multiValueFilters: true,
 } as const;
 
 async function appServerPlugin(
@@ -60,7 +68,7 @@ async function appServerPlugin(
   // routes. Pages that show such records report when the records changed.
   const running = new Map<string, RunningRecords>();
   const declared = config;
-  const resources = bindAppRecords(config.resources, (appId) => running.get(appId));
+  const resources = bindAppRecords(config.resources, (appId) => running.get(appId), multiValueKeys(config.pages));
   const changedAt = async (resource: string): Promise<string | null> => {
     const made = appRecordsOf(resources[resource]);
     const app = made ? running.get(made.appId) : undefined;

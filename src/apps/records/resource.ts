@@ -20,7 +20,8 @@
 // ---------------------------------------------------------------------------
 
 import type { ContextRequest, ContextResponse, PageDefinition, ResourceDefinition, Section } from "../../types.js";
-import { RecordsError, type Relation } from "./database.js";
+import { RecordsError, type RecordFilters, type Relation } from "./database.js";
+import { filterList, type MultiValueKeys } from "../../filterValues.js";
 import { isRecordsQuery, recordRelation, type AppRecordsOptions } from "./kinds.js";
 import type { RecordsRuntime } from "./runtime.js";
 import type { RecordColumnType } from "./types.js";
@@ -77,13 +78,26 @@ const SNAPSHOT_TYPE: Record<RecordColumnType, string> = {
 };
 
 /**
+ * A page's filters as the records database reads them: each key declared
+ * `multiple` as its list of values, every other key as it was sent.
+ */
+function recordFilters(filters: Record<string, string> | undefined, multiKeys: MultiValueKeys): RecordFilters | undefined {
+  if (!filters || multiKeys.size === 0) return filters;
+  const out: Record<string, string | string[]> = { ...filters };
+  for (const key of multiKeys.keys()) if (Object.hasOwn(filters, key)) out[key] = filterList(filters, key);
+  return out;
+}
+
+/**
  * The resources as the server serves them: each `appRecords` entry given the
  * running app it reads. The app is looked up when a request arrives, so apps
- * may start after the routes are registered.
+ * may start after the routes are registered. `multiKeys`: the filter keys
+ * declared `multiple` (see multiValueKeys), read as lists of values.
  */
 export function bindAppRecords(
   resources: Record<string, ResourceDefinition>,
   running: (appId: string) => RunningRecords | undefined,
+  multiKeys: MultiValueKeys = new Map(),
 ): Record<string, ResourceDefinition> {
   const out: Record<string, ResourceDefinition> = {};
   for (const [name, resource] of Object.entries(resources)) {
@@ -102,11 +116,11 @@ export function bindAppRecords(
     const bound: ResourceDefinition = {
       fetch: async (req) => {
         const { app, relation } = target();
-        return app.runtime.database!.page(relation.name, req);
+        return app.runtime.database!.page(relation.name, { ...req, filters: recordFilters(req.filters, multiKeys) });
       },
       context: async (req) => {
         const { app, relation } = target();
-        const n = await app.runtime.database!.count(relation.name, req.filters, req.columnFilters, req.selection);
+        const n = await app.runtime.database!.count(relation.name, recordFilters(req.filters, multiKeys), req.columnFilters, req.selection);
         const what = relation.grain === "record" ? (n.rows === 1 ? app.noun.one : app.noun.many) : n.rows === 1 ? "row" : "rows";
         const correcting = n.correcting > 0 ? ` (${n.correcting.toLocaleString("en-US")} of them with a correction waiting for approval, counted with the values last approved)` : "";
         // Never silent: a value that is not a number where a number belongs

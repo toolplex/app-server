@@ -33,6 +33,16 @@ import { RecordsError, cut, firstLine, ownRelations, queryLimits, readStatement,
 import { dayOf, daysOf, held, numberOf } from "./values.js";
 import { STOPPED_SHORT, endedWhole, whyItFailed } from "../../whole.js";
 
+/**
+ * A page's filters as the database reads them: a key the page declares
+ * `multiple` is given as its list of values (see bindAppRecords); every
+ * other key as the one string it was sent as.
+ */
+export type RecordFilters = Readonly<Record<string, string | readonly string[]>>;
+
+/** A page's request for rows, with its filters as the database reads them. */
+export type RecordsFetch = Omit<FetchRequest, "filters"> & { filters?: RecordFilters };
+
 export { RecordsError, type QueryResult } from "./statement.js";
 
 /** Records read and written together while building, in one transaction. */
@@ -1023,7 +1033,7 @@ export class RecordsDatabase {
    * answered from one view of the data and continued with `cursor`, so rows
    * approved or withdrawn while it runs are neither repeated nor skipped.
    */
-  async page(name: string, req: FetchRequest): Promise<{ rows: RecordRow[]; total: number; nextCursor?: string | null }> {
+  async page(name: string, req: RecordsFetch): Promise<{ rows: RecordRow[]; total: number; nextCursor?: string | null }> {
     if (req.cursor) return this.continue(req.cursor, req.pageSize);
     await this.level();
     const rel = this.named(name);
@@ -1168,7 +1178,7 @@ export class RecordsDatabase {
    * it shows. A client's own query can add up anything, so for one of those
    * it is every such record the app has (`unfitAnywhere`).
    */
-  async count(name: string, filters?: Record<string, string>, columnFilters?: ColumnFilter[], selection?: Selection): Promise<{ rows: number; correcting: number; unfit: number; unfitAnywhere: boolean }> {
+  async count(name: string, filters?: RecordFilters, columnFilters?: ColumnFilter[], selection?: Selection): Promise<{ rows: number; correcting: number; unfit: number; unfitAnywhere: boolean }> {
     await this.level();
     const rel = this.named(name);
     const { where, values } = conditions(rel, filters, columnFilters, selection);
@@ -1472,12 +1482,31 @@ function columnFilter(rel: Relation, f: ColumnFilter, values: DuckDBValue[]): st
  * (what the date-range and month-range filters send); `q` looks for the text
  * in the columns marked for searching. A selection picks the rows of the
  * records selected (or the rows themselves, by their own key).
+ *
+ * A list (a filter declared `multiple`) of one value is that value. Of two
+ * or more, a column must equal any one of them, each compared as a single
+ * value would be (so a month on a date column is that whole month); a list
+ * cannot bound a range or be searched for, and matches nothing there. An
+ * empty list is no filter.
  */
-function conditions(rel: Relation, filters: Record<string, string> | undefined, columnFilters: ColumnFilter[] | undefined, selection?: Selection): { where: string; values: DuckDBValue[] } {
+export function conditions(rel: Relation, filters: RecordFilters | undefined, columnFilters: ColumnFilter[] | undefined, selection?: Selection): { where: string; values: DuckDBValue[] } {
   const values: DuckDBValue[] = [];
   const parts: string[] = [];
   const byName = new Map(rel.columns.map((c) => [c.name, c]));
-  for (const [key, raw] of Object.entries(filters ?? {})) {
+  for (const [key, given] of Object.entries(filters ?? {})) {
+    let raw: unknown = given;
+    if (Array.isArray(given)) {
+      const list = given.filter((v): v is string => typeof v === "string" && v.trim() !== "");
+      if (list.length === 0) continue;
+      if (list.length >= 2) {
+        const exact = key === "q" ? undefined : byName.get(key);
+        const range = /^(.+)_(from|to)$/.exec(key);
+        if (exact) parts.push(`(${list.map((v) => compare(exact, "=", v, values)).join(" OR ")})`);
+        else if (key === "q" || (range && byName.has(range[1]))) parts.push("FALSE");
+        continue;
+      }
+      raw = list[0];
+    }
     if (typeof raw !== "string" || raw.trim() === "") continue;
     if (key === "q") {
       const searched = rel.columns.filter((c) => c.searchable ?? !c.system);
