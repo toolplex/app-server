@@ -58,11 +58,25 @@ export interface FilesConfig {
   manifestSampleRows?: number;
   // --- Resource guards (DoS hardening) ---
   /**
-   * Max ingests running concurrently in this process. Excess uploads are
-   * rejected with 503 rather than queued, bounding peak memory (the main
-   * lever against zip-bomb / many-large-file memory exhaustion). Default: 4.
+   * Max ingests running concurrently in this process: uploads, workbooks
+   * built by POST /documents, and query results being loaded. Bounds peak
+   * memory (the main lever against zip-bomb / many-large-file memory
+   * exhaustion). Default: 4.
    */
   maxConcurrentIngests?: number;
+  /**
+   * How long an ingest waits for one of those turns before it is answered
+   * 503 "busy", in ms. Waiters are served first come, first served.
+   * Default 20000; at most 30000, so the wait ends well inside the 45 s a
+   * ToolPlex request is given. 0 answers busy at once, as before 0.11.0.
+   */
+  ingestWaitMs?: number;
+  /**
+   * How many ingests may wait for a turn at once. One more is answered 503
+   * at once: a waiting request holds its body in memory. Default: twice
+   * maxConcurrentIngests, and at least 2.
+   */
+  maxQueuedIngests?: number;
   /**
    * @deprecated No-op since 0.8.0. The total-bytes cap was removed: user
    * files are durable by default and disk headroom is an operational
@@ -97,6 +111,8 @@ export interface ResolvedFilesConfig {
   queryTimeoutMs: number;
   manifestSampleRows: number;
   maxConcurrentIngests: number;
+  ingestWaitMs: number;
+  maxQueuedIngests: number;
   maxIngestRows: number;
   reportDirs: string[];
 }

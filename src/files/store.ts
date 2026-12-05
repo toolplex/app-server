@@ -269,11 +269,94 @@ class Slots {
   }
 }
 
+/** The longest an ingest may be told to wait for a turn: well inside the 45 s a ToolPlex request is given. */
+const MAX_INGEST_WAIT_MS = 30_000;
+const DEFAULT_INGEST_WAIT_MS = 20_000;
+
+/**
+ * Turns at ingesting (uploads, workbooks, query results being loaded): a
+ * fixed number at once, the rest wait in a short queue, first come first
+ * served. A turn that ends is handed straight to the first in line, so a
+ * newcomer can never take it from someone who has been waiting. Whoever
+ * waits longer than they were allowed, or finds the queue full, is answered
+ * busy; a waiting request holds its body in memory, so the queue is short.
+ */
+export class IngestQueue {
+  private used = 0;
+  private readonly waiting: Array<{ counted: boolean; grant: () => void }> = [];
+  constructor(
+    private readonly size: number,
+    private readonly maxQueued: number,
+  ) {}
+
+  /** Turns in use and requests waiting for one (counted ones only), for tests and logs. */
+  get state(): { active: number; queued: number } {
+    return { active: this.used, queued: this.waiting.filter((w) => w.counted).length };
+  }
+
+  /**
+   * A turn, or a 503 with `busy` once `maxWaitMs` has passed or when the queue
+   * is full. `counted: false` is for a caller whose own number is bounded
+   * elsewhere (a query result's load): it waits in the same line but does not
+   * take a place a request would need. An abort of `signal` leaves the line
+   * with its reason.
+   */
+  acquire(opts: { maxWaitMs: number; busy: string; counted?: boolean; signal?: AbortSignal }): Promise<() => void> {
+    if (opts.signal?.aborted) return Promise.reject(opts.signal.reason);
+    if (this.used < this.size && this.waiting.length === 0) {
+      this.used++;
+      return Promise.resolve(this.releaser());
+    }
+    const counted = opts.counted !== false;
+    if (opts.maxWaitMs <= 0 || (counted && this.state.queued >= this.maxQueued)) {
+      return Promise.reject(new FileStoreError(503, opts.busy));
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const leave = (err: unknown): void => {
+        if (settled) return;
+        settled = true;
+        const i = this.waiting.indexOf(entry);
+        if (i !== -1) this.waiting.splice(i, 1);
+        clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onAbort);
+        reject(err);
+      };
+      const onAbort = (): void => leave(opts.signal?.reason);
+      const entry = {
+        counted,
+        grant: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          opts.signal?.removeEventListener("abort", onAbort);
+          resolve(this.releaser());
+        },
+      };
+      const timer = setTimeout(() => leave(new FileStoreError(503, opts.busy)), opts.maxWaitMs);
+      opts.signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiting.push(entry);
+    });
+  }
+
+  private releaser(): () => void {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      // Handed on, not given back: the count stays and the first in line has it.
+      const next = this.waiting.shift();
+      if (next) next.grant();
+      else this.used--;
+    };
+  }
+}
+
 export class FileStore {
   private cfg: ResolvedFilesConfig;
   private sweepTimer?: NodeJS.Timeout;
-  /** Ingests currently in flight in this process (concurrency guard). */
-  private activeIngests = 0;
+  /** Turns at ingesting in this process (concurrency guard), and the short line for them. */
+  protected readonly ingests: IngestQueue;
   /** Host-derived limits (see hostBounds) and the read-path slots they allow. */
   private readonly bounds: ReturnType<typeof hostBounds>;
   private readonly querySlots: Slots;
@@ -332,6 +415,8 @@ export class FileStore {
       minFreeBytes: config.minFreeBytes ?? DEFAULTS.minFreeBytes,
       manifestSampleRows: config.manifestSampleRows ?? DEFAULTS.manifestSampleRows,
       maxConcurrentIngests: config.maxConcurrentIngests ?? DEFAULTS.maxConcurrentIngests,
+      ingestWaitMs: Math.min(MAX_INGEST_WAIT_MS, Math.max(0, Number(config.ingestWaitMs ?? DEFAULT_INGEST_WAIT_MS) || 0)),
+      maxQueuedIngests: Math.max(0, Math.floor(Number(config.maxQueuedIngests ?? Math.max(2, 2 * (config.maxConcurrentIngests ?? DEFAULTS.maxConcurrentIngests))) || 0)),
       maxIngestRows: config.maxIngestRows ?? DEFAULTS.maxIngestRows,
       // Canonicalize allowlist roots up front. Symlinked roots are re-resolved
       // in init() (realpath needs the path to exist).
@@ -339,6 +424,12 @@ export class FileStore {
     };
     this.bounds = hostBounds(this.cfg.maxConcurrentIngests);
     this.querySlots = new Slots(this.bounds.slots);
+    this.ingests = new IngestQueue(this.cfg.maxConcurrentIngests, this.cfg.maxQueuedIngests);
+  }
+
+  /** A turn at ingesting for a request: waits up to `ingestWaitMs` in a short line, then 503 with `busy`. */
+  private ingestTurn(busy: string): Promise<() => void> {
+    return this.ingests.acquire({ maxWaitMs: this.cfg.ingestWaitMs, busy });
   }
 
   get config(): ResolvedFilesConfig {
@@ -667,16 +758,10 @@ export class FileStore {
       );
     }
 
-    // Concurrency guard — bound peak memory. Reject (rather than queue) when
-    // the process is already at capacity, so a burst of large/zip-bomb uploads
-    // can't pile up in memory at once.
-    if (this.activeIngests >= this.cfg.maxConcurrentIngests) {
-      throw new FileStoreError(
-        503,
-        "Server is busy processing other uploads. Please retry in a moment.",
-      );
-    }
-    this.activeIngests++;
+    // Concurrency guard — bound peak memory. At capacity, wait a short while
+    // in a short line (see IngestQueue), then answer busy: a burst of
+    // large/zip-bomb uploads can't pile up in memory at once.
+    const release = await this.ingestTurn("Server is busy processing other uploads. Please retry in a moment.");
     try {
       const fileId = opts.fileId ?? randomUUID();
       const uploadPath = join(this.cfg.dir, `${fileId}${extname(filename) || `.${kind}`}`);
@@ -752,7 +837,7 @@ export class FileStore {
 
       return manifest;
     } finally {
-      this.activeIngests--;
+      release();
     }
   }
 
@@ -792,13 +877,7 @@ export class FileStore {
           + `"type/subtype" media type without control characters.`,
       );
     }
-    if (this.activeIngests >= this.cfg.maxConcurrentIngests) {
-      throw new FileStoreError(
-        503,
-        "Server is busy processing other uploads. Please retry in a moment.",
-      );
-    }
-    this.activeIngests++;
+    const release = await this.ingestTurn("Server is busy processing other uploads. Please retry in a moment.");
     try {
       const fileId = givenId ?? randomUUID();
       // Preserve the original extension so the on-disk file is directly
@@ -892,7 +971,7 @@ export class FileStore {
 
       return manifest;
     } finally {
-      this.activeIngests--;
+      release();
     }
   }
 
@@ -1311,10 +1390,9 @@ export class FileStore {
     }
 
     // Same concurrency guard as ingest — rendering + projection hold memory.
-    if (this.activeIngests >= this.cfg.maxConcurrentIngests) {
-      throw new FileStoreError(503, "Server is busy processing other work. Please retry in a moment.");
-    }
-    this.activeIngests++;
+    // Two chats building workbooks at once on a one-turn server: the second
+    // waits for the first rather than being refused.
+    const release = await this.ingestTurn("Server is busy processing other work. Please retry in a moment.");
 
     const fileId = randomUUID();
     const xlsxPath = join(this.cfg.dir, `${fileId}.xlsx`);
@@ -1473,7 +1551,7 @@ export class FileStore {
         `Could not render document: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
-      this.activeIngests--;
+      release();
     }
   }
 
