@@ -111,8 +111,11 @@ arrive as one string per key; a list is written as one canonical string:
 |--------|-----------------------|
 | nothing (All) | `""`, or the key is absent |
 | `North` | `"North"` |
-| `[Unassigned]` (one value that starts with `[`) | `'["[Unassigned]"]'` |
+| `[Unassigned]` (one value that starts with `[`) | `'["[Unassigned]"]'` from a client that knows `multiple`; `"[Unassigned]"` from one that predates it |
 | `South`, `North`, `North` | `'["North","South"]'` (de-duplicated, sorted) |
+
+One value arrives exactly as the client sent it; two or more always arrive
+canonical.
 
 Read it with `filterList(filters, 'region')`, which gives `[]`, `['North']`
 or `['North', 'South']` (see Handler Contracts). A handler that still
@@ -123,15 +126,16 @@ several values of a filter, asking whether its handler reads `filterList`.
 
 A value that starts with `[` is a list only when it is JSON. Otherwise it is
 one value: `[Unassigned]` picked in an older client's single dropdown arrives
-as it is and reads back as `['[Unassigned]']` (canonically
-`'["[Unassigned]"]'`), and a list cut short is one value that matches
-nothing. A request is refused with 400 when a filter declared `multiple`
+as it is and `filterList` reads it as `['[Unassigned]']`, the same as its
+encoded form; a list cut short is one value that matches nothing. A request is refused with 400 when a filter declared `multiple`
 holds more than `max_selected` values, a value longer than 500 characters,
 more than 4,000 characters in all, or is a JSON list holding anything but
 text. Sending a key twice (`?region=North&region=South`) is not a list: the
 last one wins, as it always has. Once any page declares a key `multiple`,
-that key is read this way on every route; a single-value filter elsewhere
-with the same key sends one plain value, which reads back as itself.
+that key is checked this way on every route (its limits apply there too); a
+page that declares the same key as a single dropdown still receives its one
+value exactly as sent, so a handler that compares the whole string keeps
+working.
 
 Clients receive a `multiple` filter with `max_selected`, every starting value
 in `default_values`, and `default` as one string only when there is exactly

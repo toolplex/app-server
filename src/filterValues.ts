@@ -159,10 +159,14 @@ export function normalizeFilterValue(input: unknown, maxSelected: number = FILTE
 }
 
 /**
- * A filter bag with every key declared `multiple` checked and rewritten to its
- * canonical string (a list from a JSON body is encoded). Other keys are left
- * exactly as they came. Throws FilterValueError (400) for a value that cannot
- * be read or is over a limit.
+ * A filter bag with every key declared `multiple` checked: a list of two or
+ * more values is rewritten to its canonical string (a list from a JSON body
+ * is encoded). A string that holds exactly one value goes on exactly as it
+ * was sent ("[Unassigned]" stays "[Unassigned]"; filterList reads it and its
+ * encoded form the same): the keys come from every page, and a page that
+ * declares the same key as a single dropdown may compare the whole string.
+ * Other keys are left exactly as they came. Throws FilterValueError (400) for
+ * a value that cannot be read or is over a limit, one value included.
  */
 export function normalizeFilterBag(filters: Record<string, unknown>, multiKeys: MultiValueKeys): Record<string, string>;
 export function normalizeFilterBag(filters: Record<string, unknown> | undefined, multiKeys: MultiValueKeys): Record<string, string> | undefined;
@@ -175,6 +179,7 @@ export function normalizeFilterBag(filters: Record<string, unknown> | undefined,
     if (value === undefined || value === null) continue;
     const canonicalValue = normalizeFilterValue(value, maxSelected, key);
     if (canonicalValue === value) continue;
+    if (typeof value === "string" && decodeFilterValues(canonicalValue).length === 1) continue;
     out ??= { ...filters };
     out[key] = canonicalValue;
   }

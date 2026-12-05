@@ -705,9 +705,10 @@ export interface Filter {
   default?: string | string[];
   /**
    * Dropdown only: a person may pick several values. The handler receives
-   * them as ONE canonical string under the filter's key and reads the list
-   * with `filterList(req.filters, key)` (see filterValues.ts):
-   * `""` (All), `"North"` (one value), `'["North","South"]'` (several).
+   * them as ONE string under the filter's key and reads the list with
+   * `filterList(req.filters, key)` (see filterValues.ts): `""` (All),
+   * `"North"` (one value, as the client sent it), `'["North","South"]'`
+   * (several, always canonical: de-duplicated and sorted).
    * A handler that still compares the string to a single value matches
    * nothing for two or more values (0 rows, never a wrong total).
    *
@@ -907,7 +908,7 @@ export interface FetchRequest {
   sort?: SortSpec;
   /**
    * Top-of-page filters (FilterBar dropdowns/text/date inputs). A filter
-   * declared `multiple` holds one canonical string; read it with
+   * declared `multiple` holds one string; read it with
    * `filterList(filters, key)`.
    */
   filters?: Record<string, string>;
@@ -996,7 +997,7 @@ export interface FetchResponse {
 export interface ActionRequest {
   ids: (string | number)[];       // selected row IDs (empty array for global actions)
   params: Record<string, unknown>; // static params from page def + dynamic params from caller
-  /** Current page filters (useful for "export current view"). A filter declared `multiple` holds one canonical string; read it with `filterList(filters, key)`. */
+  /** Current page filters (useful for "export current view"). A filter declared `multiple` holds one string; read it with `filterList(filters, key)`. */
   filters: Record<string, string>;
   /**
    * Files uploaded by the caller, keyed by ActionInput.key. Present only

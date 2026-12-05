@@ -93,6 +93,15 @@ const plain = { status: "[draft]", other: '["b","a"]' };
 check(normalizeFilterBag(plain, multi) === plain, "a bag without a multiple key is the same object");
 same(normalizeFilterBag({ region: ["South", "North"], status: "open" }, multi), { region: '["North","South"]', status: "open" }, "a list is encoded");
 same(normalizeFilterBag({ region: '["South","North","North"]' }, multi), { region: '["North","South"]' }, "a list string is made canonical");
+// One value goes on exactly as sent, whichever form it came in: a page that
+// declares the same key single may compare the whole string.
+for (const one of ["[Unassigned]", '["[Unassigned]"]', '["North","North"]', "North"]) {
+  const bag = { region: one };
+  check(normalizeFilterBag(bag, multi) === bag, `one value as sent: ${one}`);
+}
+same(normalizeFilterBag({ region: ["North"] }, multi), { region: "North" }, "one value in a JSON list is encoded");
+same(normalizeFilterBag({ region: "[]" }, multi), { region: "" }, "no values is All");
+refused(() => normalizeFilterBag({ region: "[" + "x".repeat(500) }, multi), "value_too_long", "one value is still held to the limits");
 same(normalizeFilterBag({ region: "" }, multi), { region: "" }, "All stays as sent");
 same(normalizeFilterBag(undefined, multi), undefined, "no filters");
 assert.throws(() => normalizeFilterBag({ region: ["a", "b", "c", "d"] }, multi), (err: unknown) => err instanceof FilterValueError && err.key === "region" && /Filter "region" has 4 values; at most 3/.test(err.message));
@@ -253,6 +262,13 @@ const salesPage: Omit<PageDefinition, "id"> = {
     { type: "table", source: "legacy", rowKey: "id", columns: [{ key: "id", label: "Id" }] },
   ],
 };
+// The same key, declared single on another page, read by a handler that
+// compares the whole string (as every handler did before `multiple`).
+const regionalPage = {
+  title: "Regional",
+  filters: [{ key: "region", type: "dropdown", options: REGIONS }],
+  sections: [{ type: "table", source: "whole", rowKey: "id", columns: [{ key: "id", label: "Id" }] }],
+};
 const plainPage = {
   title: "Plain",
   description: "Nothing multiple here",
@@ -273,7 +289,7 @@ await server.register(registerAppPages, {
   authToken: "t",
   isolateQueries: false,
   files: { dir: filesDir, minFreeBytes: 0 },
-  pages: { sales: salesPage as PageDefinition, plain: plainPage as unknown as PageDefinition },
+  pages: { sales: salesPage as PageDefinition, plain: plainPage as unknown as PageDefinition, regional: regionalPage as unknown as PageDefinition },
   resources: {
     orders: {
       fetch: async (req: FetchRequest) => {
@@ -289,6 +305,13 @@ await server.register(registerAppPages, {
     // A handler nobody updated: compares the whole string to one value.
     legacy: {
       fetch: async (req: FetchRequest) => {
+        const rows = orders.filter((o) => !req.filters?.region || o.region === req.filters.region);
+        return { rows, total: rows.length };
+      },
+    },
+    whole: {
+      fetch: async (req: FetchRequest) => {
+        seen.push({ route: "whole", filters: req.filters });
         const rows = orders.filter((o) => !req.filters?.region || o.region === req.filters.region);
         return { rows, total: rows.length };
       },
@@ -348,16 +371,16 @@ try {
   r = await data({ region: '["South","North"]' });
   same([r.status, r.body.total, r.saw?.region], [200, north + south, '["North","South"]'], "/data: two values, made canonical");
   r = await data({ region: '["North","North"]' });
-  same([r.body.total, r.saw?.region], [north, "North"], "/data: a list of one value is that value");
+  same([r.body.total, r.saw?.region], [north, '["North","North"]'], "/data: one value goes on as sent");
   r = await data({ region: '["[Unassigned]"]' });
   same([r.body.total, r.saw?.region], [8, '["[Unassigned]"]'], "/data: a value that starts with [");
   r = await data({ region: "" });
   same([r.body.total, r.saw?.region], [40, ""], "/data: All");
   // What a client that predates `multiple` sends from its single dropdown.
   r = await data({ region: "[Unassigned]" });
-  same([r.status, r.body.total, r.saw?.region], [200, 8, '["[Unassigned]"]'], "/data: a raw value that starts with [ is that one value");
+  same([r.status, r.body.total, r.saw?.region], [200, 8, "[Unassigned]"], "/data: a raw value that starts with [ is that one value, as sent");
   r = await data({ region: '["North","Sou' });
-  same([r.status, r.body.total, r.saw?.region], [200, 0, JSON.stringify(['["North","Sou'])], "/data: a list cut short is one literal value, matching nothing");
+  same([r.status, r.body.total, r.saw?.region], [200, 0, '["North","Sou'], "/data: a list cut short is one literal value, matching nothing");
   r = await data({ region: "[1,2]" });
   same([r.status, r.body.code, /must hold text values only/.test(r.body.error)], [400, "malformed", true], "/data: a JSON list of numbers is refused");
   r = await data({ region: '["North","South","East","West"]' });
@@ -372,6 +395,19 @@ try {
   same([r.status, r.saw?.status], [200, '["closed","open"]'], "/data: nor made canonical");
   const repeated = await get("/data/orders?region=North&region=South");
   same([repeated.statusCode, lastSeen("fetch")?.region], [200, "South"], "/data: a repeated key is not a list (the last one wins)");
+
+  // A page that declares region single, beside one that declares it multiple:
+  // its one value reaches its handler exactly as sent.
+  const whole = async (region: string) => {
+    const res = await get(`/data/whole?${q({ region })}`);
+    return [res.statusCode, res.json().total, lastSeen("whole")?.region];
+  };
+  same(await whole("[Unassigned]"), [200, 8, "[Unassigned]"], "single page: [Unassigned] unchanged, and its rows");
+  same(await whole("North"), [200, north, "North"], "single page: a plain value");
+  same((await get(`/data/whole?${q({ region: "[" + "x".repeat(500) })}`)).statusCode, 400, "single page: the limits still hold for the key");
+  r = await data({ region: '["South","[Unassigned]","North"]' });
+  same([r.status, r.saw?.region], [200, '["North","South","[Unassigned]"]'], "multiple page: a list still arrives canonical");
+  same((await get("/pages/regional")).json().filters, regionalPage.filters, "the single page is sent as declared");
 
   // The handler nobody updated: no rows, never a wrong total, and a warning once.
   const legacy = (await get(`/data/legacy?${q({ region: '["North","South"]' })}`)).json();
@@ -394,7 +430,7 @@ try {
   const pctx = await get(`/context/page/sales?${q({ region: '["South","North"]' })}`);
   same([pctx.statusCode, lastSeen("context")?.region], [200, '["North","South"]'], "/context/page");
   same((await get(`/context/orders?${q({ region: "[null]" })}`)).statusCode, 400, "/context: malformed refused");
-  same([(await get(`/context/orders?${q({ region: "[Unassigned]" })}`)).statusCode, lastSeen("context")?.region], [200, '["[Unassigned]"]'], "/context: a raw value that starts with [");
+  same([(await get(`/context/orders?${q({ region: "[Unassigned]" })}`)).statusCode, lastSeen("context")?.region], [200, "[Unassigned]"], "/context: a raw value that starts with [, as sent");
 
   // /actions, JSON
   let a = await post("/actions/export", { ids: [], filters: { region: ["South", "North"], status: "open" } });
@@ -416,7 +452,7 @@ try {
   m = await postMultipart("/actions/upload", { _filters: JSON.stringify({ region: "[1,2]" }) }, { name: "file", content: "x" });
   same(m.statusCode, 400, "/actions multipart: malformed refused");
   m = await postMultipart("/actions/upload", { _filters: JSON.stringify({ region: "[Unassigned]" }) }, { name: "file", content: "x" });
-  same([m.statusCode, lastSeen("upload")?.region], [200, '["[Unassigned]"]'], "/actions multipart: a raw value that starts with [");
+  same([m.statusCode, lastSeen("upload")?.region], [200, "[Unassigned]"], "/actions multipart: a raw value that starts with [, as sent");
 
   // /snapshots/estimate and /snapshots
   const est = await post("/snapshots/estimate", { pageId: "sales", resources: ["orders"], filters: { region: ["South", "North"] } });

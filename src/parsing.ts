@@ -15,8 +15,9 @@ const MAX_PAGE = 10_000;
 
 /**
  * `multiKeys`: the filter keys declared `multiple` (see multiValueKeys). Each
- * is checked and rewritten to its canonical string; one that cannot be read
- * or is over a limit throws FilterValueError (400). Other keys are as sent.
+ * is checked; two or more values are rewritten to their canonical string, one
+ * value is left as sent (see normalizeFilterBag). One that cannot be read or
+ * is over a limit throws FilterValueError (400). Other keys are as sent.
  */
 export function parseFetchParams(
   query: Record<string, string | undefined>,
