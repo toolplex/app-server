@@ -3,6 +3,7 @@ import type { AppServerConfig, FetchRequest } from "../types.js";
 import { readUserHeaders } from "../user.js";
 import { parseFetchParams } from "../parsing.js";
 import { validateFetchResponse } from "../validation.js";
+import { multiValueKeys } from "../filterValues.js";
 
 /**
  * Internal page size for chunked fetching — not exposed to clients.
@@ -54,6 +55,7 @@ export function registerDownloadRoutes(
   fastify: FastifyInstance,
   config: AppServerConfig,
 ): void {
+  const multiKeys = multiValueKeys(config.pages);
   fastify.get<{
     Params: { resource: string };
     Querystring: Record<string, string>;
@@ -73,7 +75,7 @@ export function registerDownloadRoutes(
     // Parse filters/sort from query params (page/pageSize ignored — we fetch all).
     // baseParams already includes columnFilters split out of the filter bag;
     // we pass them through to the handler on every chunk request.
-    const baseParams = parseFetchParams(request.query);
+    const baseParams = parseFetchParams(request.query, multiKeys);
     const user = readUserHeaders(request);
 
     // Parse column spec from query param: JSON array of {key, label}

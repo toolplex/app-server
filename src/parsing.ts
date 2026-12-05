@@ -1,5 +1,8 @@
 import type { FetchRequest, ContextRequest, SortSpec, Selection } from "./types.js";
 import { extractColumnFilters } from "./utils/columnFilters.js";
+import { normalizeFilterBag, type MultiValueKeys } from "./filterValues.js";
+
+const NO_MULTI_KEYS: MultiValueKeys = new Map();
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_PAGE_SIZE = 50;
@@ -10,8 +13,14 @@ const MAX_PAGE = 10_000;
 // Parse query params into typed request objects
 // ---------------------------------------------------------------------------
 
+/**
+ * `multiKeys`: the filter keys declared `multiple` (see multiValueKeys). Each
+ * is checked and rewritten to its canonical string; one that cannot be read
+ * or is over a limit throws FilterValueError (400). Other keys are as sent.
+ */
 export function parseFetchParams(
   query: Record<string, string | undefined>,
+  multiKeys: MultiValueKeys = NO_MULTI_KEYS,
 ): FetchRequest {
   query = single(query);
   const page = clampInt(query.page, DEFAULT_PAGE, 1, MAX_PAGE);
@@ -26,7 +35,7 @@ export function parseFetchParams(
   // correctly for handlers that returned the full unpaginated dataset,
   // which is impossible for any real DB-backed handler).
   const columnFilters = extractColumnFilters(rawFilters);
-  const filters = stripColumnFilterKeys(rawFilters);
+  const filters = normalizeFilterBag(stripColumnFilterKeys(rawFilters), multiKeys);
   const selection = parseSelection(query.selection);
 
   return { page, pageSize, sort, filters, columnFilters, selection };
@@ -48,11 +57,12 @@ function stripColumnFilterKeys(
 
 export function parseContextParams(
   query: Record<string, string | undefined>,
+  multiKeys: MultiValueKeys = NO_MULTI_KEYS,
 ): ContextRequest {
   query = single(query);
   const rawFilters = parseFilters(query);
   return {
-    filters: stripColumnFilterKeys(rawFilters),
+    filters: normalizeFilterBag(stripColumnFilterKeys(rawFilters), multiKeys),
     columnFilters: extractColumnFilters(rawFilters),
     selection: parseSelection(query.selection),
   };
@@ -64,7 +74,9 @@ export function parseContextParams(
 
 /**
  * A key sent twice (`?sort=a&sort=b`) arrives as a list, which nothing that
- * reads a filter expects. The last one sent is the one meant.
+ * reads a filter expects. The last one sent is the one meant. This is not a
+ * way to send several values for a filter: those travel as one encoded
+ * string (see filterValues.ts).
  */
 function single(query: Record<string, unknown>): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};

@@ -2,11 +2,13 @@ import type { FastifyInstance } from "fastify";
 import type { AppServerConfig, ContextResponse, Section } from "../types.js";
 import { parseContextParams } from "../parsing.js";
 import { readUserHeaders } from "../user.js";
+import { multiValueKeys } from "../filterValues.js";
 
 export function registerContextRoutes(
   fastify: FastifyInstance,
   config: AppServerConfig,
 ): void {
+  const multiKeys = multiValueKeys(config.pages);
   // Resource-level context
   fastify.get<{
     Params: { resource: string };
@@ -21,7 +23,7 @@ export function registerContextRoutes(
         .send({ error: `No context handler for resource "${resource}"` });
     }
 
-    const params = parseContextParams(request.query);
+    const params = parseContextParams(request.query, multiKeys);
     const user = readUserHeaders(request);
     const response = await definition.context({ ...params, user });
     return reply.send(response);
@@ -39,7 +41,7 @@ export function registerContextRoutes(
       return reply.code(404).send({ error: `Page "${pageId}" not found` });
     }
 
-    const params = parseContextParams(request.query);
+    const params = parseContextParams(request.query, multiKeys);
     const user = readUserHeaders(request);
     const sectionSources = uniqueSources(page.sections);
 
