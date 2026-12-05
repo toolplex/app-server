@@ -333,15 +333,28 @@ export class ResultRunner {
     return { rowCount: rows, columns: columns.map((c) => ({ name: c.name, type: typeOf(c, notes) })), notes };
   }
 
-  /** A job's failure as it is told: the store's own refusals as they are; a database's own words stay in this server's log. */
-  private failure(job: Job, err: unknown): { statusCode: number; message: string } {
+  /**
+   * A job's failure as it is told. The store's own refusals as they are. A
+   * database's error is read by its code: an error in the query itself (a
+   * name that does not exist, a division by zero, a write refused by the
+   * read-only transaction) is the query's own, 422 QUERY_ERROR with the
+   * database's words, which are about the organization's own query; a
+   * connection that failed, a server shutting down or short of resources is
+   * 502, its words kept to this server's log (they can name a host).
+   */
+  private failure(job: Job, err: unknown): { statusCode: number; message: string; code?: string } {
     if (err instanceof FileStoreError) return { statusCode: err.statusCode, message: err.message, ...(err.code ? { code: err.code } : {}) };
     const message = err instanceof Error ? err.message : String(err);
-    this.log("warn", `query result ${job.id} failed: ${message}`);
-    if (/time ?out|timed out|cancel/i.test(message)) {
-      return { statusCode: 408, message: `The query took too long in the database, so nothing was saved. ${narrowOrAggregate}` };
+    const firstLine = message.split("\n")[0].trim();
+    const code = String((err as { code?: unknown } | null)?.code ?? "");
+    this.log("warn", `query result ${job.id} failed${code ? ` (${code})` : ""}: ${message}`);
+    if (code === "57014" || (!isQueryErrorCode(code) && /time ?out|timed out|cancel/i.test(message))) {
+      return { statusCode: 408, message: `The query took too long in the database, so nothing was saved. ${narrowOrAggregate}`, code: "QUERY_TIMEOUT" };
     }
-    return { statusCode: 502, message: "The database could not run the query to its end, so nothing was saved." };
+    if (isQueryErrorCode(code)) {
+      return { statusCode: 422, message: `The query failed in the database: ${firstLine || "no reason given"}. Nothing was saved.`, code: "QUERY_ERROR" };
+    }
+    return { statusCode: 502, message: "The database could not run the query to its end, so nothing was saved.", code: "DATABASE_UNAVAILABLE" };
   }
 
   private forgetOld(): void {
@@ -379,6 +392,23 @@ function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
       },
     );
   });
+}
+
+/**
+ * SQLSTATE classes that say the database or the connection failed, not the
+ * query: connection (08), a transaction rolled back by the server (40:
+ * deadlock, serialization), resources (53, 54 is the query's own), objects
+ * not available (55), operator intervention (57: shutdown; 57014, the
+ * statement's time limit, is told apart), system and internal errors (58,
+ * XX, F0, 72). Any other SQLSTATE is the query's own.
+ */
+const SERVER_SIDE_CLASSES = new Set(["08", "40", "53", "55", "57", "58", "72", "F0", "HV", "XX"]);
+/** SQLite's codes for a statement that is wrong (better-sqlite3 and node:sqlite spell them two ways). */
+const SQLITE_QUERY_CODES = /^(ERR_)?SQLITE_(ERROR|MISMATCH|RANGE|CONSTRAINT|AUTH|TOOBIG)$/;
+
+function isQueryErrorCode(code: string): boolean {
+  if (/^[0-9A-Z]{5}$/.test(code)) return !SERVER_SIDE_CLASSES.has(code.slice(0, 2));
+  return SQLITE_QUERY_CODES.test(code);
 }
 
 function view(job: Job): ResultJob {

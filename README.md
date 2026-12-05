@@ -431,10 +431,18 @@ more than 1,000,000 rows, more than a report can hold. Nothing was saved.
 Narrow it (a period, a region) or aggregate it."), 413 with
 `code: "RESULT_TOO_LARGE"` when the rows would take more disk than the
 volume can spare above its floor (or 4 GB), 408 when the time runs out
-while the query is read, 503 when the server stayed busy for all of it,
-502 when the database stops part-way (its own words go to your server's
-log, not to the answer). Whatever the failure, nothing is left: no file,
-no staged rows.
+while the query is read, 503 when the server stayed busy for all of it.
+An error from the database is read by its `code`: an error in the query
+itself (any SQLSTATE outside the connection, shutdown, resource and
+system classes, such as a column that does not exist or a division by
+zero; SQLite's `SQLITE_ERROR`) is 422 with `code: "QUERY_ERROR"` and the
+database's own words, which are about your own query; `57014` (the
+statement's time limit) is 408 `QUERY_TIMEOUT`; a connection that fails,
+a server shutting down or short of resources, or an error with no code is
+502 `DATABASE_UNAVAILABLE`, its words kept to your server's log (they can
+name a host). A `stream` of your own should throw errors that carry the
+database's code. Whatever the failure, nothing is left: no file, no
+staged rows.
 
 In order: the built-in check, your `check`, the free-space floor, a turn
 at reading (as many results are read at once as there are turns at

@@ -176,6 +176,7 @@ try {
     const res = await t.post("SELECT a FROM t");
     assert.equal(res.statusCode, 502);
     assert.equal(res.json().error, "The database could not run the query to its end, so nothing was saved.");
+    assert.equal(res.json().code, "DATABASE_UNAVAILABLE");
     assert.ok(t.heard.some((h) => h.includes("10.1.2.3")), "said in the server's log");
     assert.deepEqual(await t.leftovers(), []);
     // a stream that is cancelled by the database's own time limit says so
@@ -185,6 +186,31 @@ try {
     assert.match(slow.json().error, /took too long.*Narrow it/);
     assert.deepEqual(await late.leftovers(), []);
     await late.close();
+    // the database's error is read by its code: the query's own mistakes are answered with the database's words
+    const coded = (message: string, code: string) => Object.assign(new Error(message), { code });
+    for (const [err, status, code, words] of [
+      [coded('column "qtyy" does not exist', "42703"), 422, "QUERY_ERROR", /^The query failed in the database: column "qtyy" does not exist\. Nothing was saved\.$/],
+      [coded("division by zero", "22012"), 422, "QUERY_ERROR", /division by zero/],
+      [coded("cannot execute SELECT FOR UPDATE in a read-only transaction", "25006"), 422, "QUERY_ERROR", /read-only transaction/],
+      [coded("permission denied for table payroll", "42501"), 422, "QUERY_ERROR", /permission denied/],
+      [coded("no such column: qtyy", "SQLITE_ERROR"), 422, "QUERY_ERROR", /no such column: qtyy/],
+      [coded("no such column: qtyy", "ERR_SQLITE_ERROR"), 422, "QUERY_ERROR", /no such column/],
+      [coded("canceling statement due to statement timeout", "57014"), 408, "QUERY_TIMEOUT", /took too long/],
+      [coded('connection to server at "10.1.2.3" failed', "08006"), 502, "DATABASE_UNAVAILABLE", /^The database could not run the query to its end/],
+      [coded("deadlock detected", "40P01"), 502, "DATABASE_UNAVAILABLE", /could not run/],
+      [coded("terminating connection due to administrator command", "57P01"), 502, "DATABASE_UNAVAILABLE", /could not run/],
+      [coded("out of memory", "53200"), 502, "DATABASE_UNAVAILABLE", /could not run/],
+      [new Error("Connection terminated unexpectedly"), 502, "DATABASE_UNAVAILABLE", /could not run/],
+    ] as const) {
+      const one = await setup({ stream: fakeStream([{ rows: [{ a: 1 }] }], seen, { fail: err }) });
+      const r = await one.post("SELECT a FROM t");
+      assert.equal(r.statusCode, status, `${err.message}: ${r.body}`);
+      assert.equal(r.json().code, code);
+      assert.match(r.json().error, words);
+      assert.doesNotMatch(r.json().error, /10\.1\.2\.3/);
+      assert.deepEqual(await one.leftovers(), [], "nothing left");
+      await one.close();
+    }
     // a batch that is not one fails the result too
     const odd = await setup({ stream: (async function* () { yield { nope: true } as unknown as ResultBatch; })as ResultStream });
     const r = await odd.post("SELECT 1");
