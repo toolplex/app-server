@@ -14,6 +14,7 @@ import { isRecordsQuery } from "./apps/records/kinds.js";
 import { registerAppRoutes } from "./routes/apps.js";
 import type { FileStore } from "./files/store.js";
 import { multiValueKeys } from "./filterValues.js";
+import { withoutPaths } from "./errors.js";
 import { RecordsError } from "./apps/records/statement.js";
 import { FileStoreError } from "./files/values.js";
 import { QueryProcessError } from "./sandbox/supervisor.js";
@@ -275,7 +276,8 @@ const SAID_FOR_PEOPLE = [RecordsError, FileStoreError, QueryProcessError];
  * detail goes to the log and the caller is told only that the handler
  * failed, unless it is one of this server's own errors (SAID_FOR_PEOPLE),
  * whose words are sent as they are (never at 500: that is how those classes
- * wrap an unexpected error).
+ * wrap an unexpected error). Whatever words are sent, a path on this machine
+ * is taken out of them; what went wrong underneath (`detail`) is logged.
  *
  * The words are in `error` and again in `message`, beside `statusCode`:
  * routes that Fastify used to answer itself sent `{ statusCode, code,
@@ -290,11 +292,12 @@ function sendError(fastify: FastifyInstance) {
     // an unexpected error, words and all, in their own class at 500.
     const ours = status !== 500 && SAID_FOR_PEOPLE.some((Kind) => error instanceof Kind);
     if (status >= 500 && !ours) return reply.code(status).send({ statusCode: status, error: HANDLER_FAILED, message: HANDLER_FAILED });
+    const words = withoutPaths(error.message);
     return reply.code(status).send({
       statusCode: status,
       ...(typeof error.code === "string" ? { code: error.code } : {}),
-      error: error.message,
-      message: error.message,
+      error: words,
+      message: words,
     });
   };
 }

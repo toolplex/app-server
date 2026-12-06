@@ -32,6 +32,7 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { cpus, totalmem } from "node:os";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inFull, withDetail } from "../errors.js";
 
 /**
  * Why a query got no answer from its process.
@@ -46,6 +47,8 @@ import { fileURLToPath } from "node:url";
 export type QueryFailure = "timeout" | "memory" | "broke" | "stopped" | "busy" | "closed" | "unavailable";
 
 export class QueryProcessError extends Error {
+  /** What went wrong underneath (a system error, a path): for the log, never for the caller. */
+  detail?: string;
   constructor(
     readonly statusCode: number,
     message: string,
@@ -403,7 +406,7 @@ class QueryProcess {
         this.call = null;
         clearTimeout(timer);
         this.stop("stopped");
-        reject(new QueryProcessError(503, `The process that runs queries could not be reached (${said(err)}). Try again in a moment.`, "stopped"));
+        reject(withDetail(new QueryProcessError(503, "The process that runs queries could not be reached. Try again in a moment.", "stopped"), said(err)));
       };
       try {
         this.proc.send({ t: "call", id, op, payload }, (err) => {
@@ -558,7 +561,7 @@ export class QueryProcesses {
           .then(
             (p) => this.keep(p),
             (err: unknown) => {
-              if (!this.closed && err instanceof QueryProcessError && err.failure === "unavailable") this.log("error", `queries will run inside the server: ${said(err)}`);
+              if (!this.closed && err instanceof QueryProcessError && err.failure === "unavailable") this.log("error", `queries will run inside the server: ${inFull(err)}`);
             },
           )
           .finally(release),
@@ -659,7 +662,7 @@ export class QueryProcesses {
       const first = this.failingSince === null;
       this.failingSince ??= now;
       if (this.started && !(err as { definite?: boolean }).definite && now - this.failingSince < this.giveUpStartingMs) {
-        if (first) this.log("warn", `${err.message}; queries that need one are refused until one starts, not run in the server`);
+        if (first) this.log("warn", `${inFull(err)}; queries that need one are refused until one starts, not run in the server`);
         throw new QueryProcessError(503, "A process to run this query in could not be started just now. Try again in a moment.", "busy");
       }
       const wait = this.down?.next ?? RETRY_START_MS;
@@ -669,7 +672,9 @@ export class QueryProcesses {
   }
 
   private async launch(): Promise<QueryProcess> {
-    const cannot = (why: string, definite = false): QueryProcessError => Object.assign(new QueryProcessError(503, `a process to run queries in cannot be started (${why})`, "unavailable"), { definite });
+    // The words are the same whatever the reason: the reason (a system error,
+    // a path on this machine) is for the log.
+    const cannot = (why: string, definite = false): QueryProcessError => Object.assign(withDetail(new QueryProcessError(503, "A process to run queries in cannot be started.", "unavailable"), why), { definite });
     if (process.env[MARK]) throw cannot("this is a query process itself, and starts none of its own", true);
     const worker = this.options.workerPath ?? workerBeside();
     if (!worker) throw cannot("its program is not beside the server's own (the package was bundled into another file)", true);

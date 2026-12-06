@@ -6,7 +6,7 @@
 // people, at any status.
 //   npx tsx test/error-bodies.ts
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -14,7 +14,7 @@ import Fastify from "fastify";
 import { registerAppPages } from "../src/index.js";
 import { RecordsError } from "../src/apps/records/statement.js";
 import { FileStoreError } from "../src/files/values.js";
-import { QueryProcessError } from "../src/sandbox/supervisor.js";
+import { QueryProcessError, QueryProcesses } from "../src/sandbox/supervisor.js";
 import type { AppServerConfig, PageDefinition } from "../src/types.js";
 
 const SECRET = "secret internal detail";
@@ -22,6 +22,8 @@ const GENERIC = "Internal server error in app-server handler";
 const LOADING = "The records are still being loaded. Try again in a moment.";
 const BUSY = "Too many queries are running. Try again in a moment.";
 const FULL = "The file store is out of room.";
+// A path on this machine, as a system or database error names one.
+const DISK = "/srv/app-data/private";
 let passed = 0;
 const fail = (): never => {
   throw new Error(SECRET);
@@ -30,6 +32,10 @@ const fail = (): never => {
 for (const filesOn of [true, false]) {
   const label = filesOn ? "files on" : "files off";
   const dir = await mkdtemp(join(homedir(), ".tp-error-bodies-test-"));
+  // A query process whose database does not load, and says where it looked.
+  const worker = join(dir, "cannot-load.mjs");
+  await writeFile(worker, `process.send({ t: "failed", message: "the database could not be loaded in it: dlopen(${DISK}/libduckdb.so): no such library" }, () => process.exit(1));`);
+  const processes = new QueryProcesses({ workerPath: worker });
   const logged: string[] = [];
   const server = Fastify({
     logger: {
@@ -76,6 +82,11 @@ for (const filesOn of [true, false]) {
       wrappedFile: { fetch: async () => { throw new FileStoreError(500, `${SECRET}: an unexpected failure`); } },
       // Anything else that fails with a 5xx keeps its status, not its words.
       upstream: { fetch: async () => { throw Object.assign(new Error(`${SECRET}: upstream refused`), { statusCode: 503 }); } },
+      // A query process that cannot be started: what the system said is for the log.
+      noProcess: { fetch: async () => processes.run("say", "x", { timeoutMs: 5_000, memoryMb: 64, who: "a test", sql: "x" }) },
+      // Words for the caller, at 4xx, that name a path on this machine.
+      queryFailed: { fetch: async () => { throw new RecordsError(400, `Query failed: IO Error: Cannot open file "${DISK}/records.duckdb": No such file or directory`); } },
+      osError: { fetch: async () => { throw Object.assign(new Error(`ENOENT: no such file or directory, open '${DISK}/a.json'`), { code: "ENOENT", statusCode: 404 }); } },
       // What a database driver throws: a code and words of its own, no status.
       database: { fetch: async () => { throw Object.assign(new Error(`relation "${SECRET}" does not exist`), { code: "42P01", severity: "ERROR", routine: "parserOpenTable" }); } },
     },
@@ -155,11 +166,25 @@ for (const filesOn of [true, false]) {
     }
     passed += 8;
 
+    // A path on this machine never reaches the body, at any status.
+    const noProcess = await server.inject({ method: "GET", url: "/data/noProcess", headers: auth });
+    const cannot = "A process to run queries in cannot be started.";
+    assert.deepEqual([noProcess.statusCode, noProcess.json()], [503, { statusCode: 503, error: cannot, message: cannot }], `${label}: no query process`);
+    assert.ok(logged.some((l) => l.includes(`${DISK}/libduckdb.so`)), `${label}: what the system said is in the log`);
+    const queryFailed = await server.inject({ method: "GET", url: "/data/queryFailed", headers: auth });
+    const failedWords = 'Query failed: IO Error: Cannot open file "(path)": No such file or directory';
+    assert.deepEqual([queryFailed.statusCode, queryFailed.json()], [400, { statusCode: 400, error: failedWords, message: failedWords }], `${label}: a query's own error, without the path`);
+    const osError = await server.inject({ method: "GET", url: "/data/osError", headers: auth });
+    assert.deepEqual([osError.statusCode, osError.json().error], [404, "ENOENT: no such file or directory, open '(path)'"], `${label}: a system error at 404`);
+    for (const r of [noProcess, queryFailed, osError]) assert.ok(!r.body.includes(DISK), `${label}: no path in ${r.body}`);
+    passed += 5;
+
     // Routes that answer for themselves are unchanged.
     const missing = await server.inject({ method: "GET", url: "/data/nope", headers: auth });
     assert.deepEqual([missing.statusCode, missing.json()], [404, { error: 'Resource "nope" not found' }], label);
     passed += 7;
   } finally {
+    await processes.close();
     await server.close();
     await rm(dir, { recursive: true, force: true });
   }

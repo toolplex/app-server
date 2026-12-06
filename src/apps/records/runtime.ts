@@ -27,6 +27,7 @@ import { RecordsDatabase, RecordsError, type QueryResult } from "./database.js";
 import { COPY_UNREADABLE, type FrozenQuery } from "./frozen.js";
 import { queryLimits, tookTooLong } from "./statement.js";
 import { QueryProcessError, type QueryProcesses } from "../../sandbox/supervisor.js";
+import { inFull } from "../../errors.js";
 import type { ChangePoint, RecordProjection, RecordRow, RecordsSource } from "./types.js";
 import { held } from "./values.js";
 
@@ -145,7 +146,7 @@ export async function openRecords(o: RecordsRuntimeOptions): Promise<RecordsRunt
         // and it is said loudly. Not what is wanted, and never a tool that
         // is down.
         if (err.failure === "unavailable") {
-          if (!saidUnavailable) o.log("error", `queries over this app's records are running inside the server: ${err.message}`);
+          if (!saidUnavailable) o.log("error", `queries over this app's records are running inside the server: ${inFull(err)}`);
           saidUnavailable = true;
           return db.query(sql, options);
         }
@@ -153,7 +154,10 @@ export async function openRecords(o: RecordsRuntimeOptions): Promise<RecordsRunt
       }
       // The app's own kind of error, so routes answer with its status and words.
       const status = (err as { statusCode?: number })?.statusCode;
-      throw new RecordsError(typeof status === "number" ? status : 500, err instanceof Error ? err.message : String(err));
+      const wrapped = new RecordsError(typeof status === "number" ? status : 500, err instanceof Error ? err.message : String(err));
+      const detail = (err as { detail?: unknown })?.detail;
+      if (typeof detail === "string") wrapped.detail = detail;
+      throw wrapped;
     } finally {
       copy.done(unreadable);
     }

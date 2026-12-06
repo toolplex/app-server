@@ -230,12 +230,15 @@ try {
     ["a database that does not load in it", { workerPath: CANNOT_LOAD }, /no such library/],
     ["someone else's program where the worker should be", { workerPath: SOMEONE_ELSES }, /stopped as it started \(exit 0\)/],
     ["no program at all", { workerPath: join(dir, "no-such-worker.js") }, /stopped as it started \(exit 1\)/],
-    ["a system that will not start one", { workerPath: "not\0a path" }, /cannot be started/],
+    ["a system that will not start one", { workerPath: "not\0a path" }, /without null bytes/],
   ];
   for (const [what, options, why] of cannot) {
     const none = new QueryProcesses(options);
     const err = await refused(() => none.run("say", "x", about("1")), 503, what);
-    assert.ok(err instanceof QueryProcessError && err.failure === "unavailable" && why.test(err.message), `${what}: ${err.message}`);
+    // The reason (a system error, a path on this machine) is for the log; the
+    // words a caller gets are the same whatever it was.
+    assert.ok(err instanceof QueryProcessError && err.failure === "unavailable" && why.test(err.detail ?? ""), `${what}: ${(err as QueryProcessError).detail}`);
+    assert.equal(err.message, "A process to run queries in cannot be started.", what);
     const startsOnce = none.status().starts;
     started = Date.now();
     for (let i = 0; i < 3; i++) await refused(() => none.run("say", "x", about(`${i}`)), 503, what);

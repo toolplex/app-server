@@ -12,6 +12,8 @@ import { DuckDBDecimalValue, DuckDBTimestampTZValue, DuckDBTypeId, StatementType
 import { STOPPED_SHORT, endedWhole, whyItFailed } from "../../whole.js";
 
 export class RecordsError extends Error {
+  /** What went wrong underneath (a system error, a path): for the log, never for the caller. */
+  detail?: string;
   constructor(
     readonly statusCode: number,
     message: string,

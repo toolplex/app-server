@@ -13,6 +13,8 @@ export class FileStoreError extends Error {
   statusCode: number;
   /** A word a program can act on, for the few refusals that have one (TOO_MANY_ROWS). */
   code?: string;
+  /** What went wrong underneath (a system error, a path): for the log, never for the caller. */
+  detail?: string;
   constructor(statusCode: number, message: string, code?: string) {
     super(message);
     this.name = "FileStoreError";

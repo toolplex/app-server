@@ -22,6 +22,7 @@ import { FileStoreError, SQL_TYPE_NAME, fitBytes, isPlainNumberText, lineWriter,
 import * as untrusted from "./untrusted.js";
 import { endedWhole } from "../whole.js";
 import { QueryProcessError, QueryProcesses, hostSlots } from "../sandbox/supervisor.js";
+import { inFull, withDetail } from "../errors.js";
 
 export { FileStoreError, normalizeValue };
 
@@ -559,7 +560,7 @@ export class FileStore {
         // run here, as it always was before there were such processes, and
         // it is said loudly. Never worse than it was; and not what is wanted.
         if (err.failure === "unavailable") {
-          if (!this.saidUnavailable) this.log("error", `queries over files are running inside the server: ${err.message}`);
+          if (!this.saidUnavailable) this.log("error", `queries over files are running inside the server: ${inFull(err)}`);
           this.saidUnavailable = true;
           return here();
         }
@@ -568,7 +569,10 @@ export class FileStore {
       // The store's own kind of error, so routes answer with its status and words.
       if (err instanceof FileStoreError) throw err;
       const status = (err as { statusCode?: number })?.statusCode;
-      throw new FileStoreError(typeof status === "number" ? status : 500, err instanceof Error ? err.message : String(err));
+      const wrapped = new FileStoreError(typeof status === "number" ? status : 500, err instanceof Error ? err.message : String(err));
+      const detail = (err as { detail?: unknown })?.detail;
+      if (typeof detail === "string") wrapped.detail = detail;
+      throw wrapped;
     }
   }
 
@@ -805,10 +809,8 @@ export class FileStore {
         // Ingestion failed — leave nothing behind.
         await this.removeFiles(fileId, { uploadPath, dbPath } as FileRecord);
         if (err instanceof FileStoreError) throw err;
-        throw new FileStoreError(
-          422,
-          `Could not process file: ${err instanceof Error ? err.message : String(err)}`,
-        );
+        // What the parser said can name this server's own files: it is logged, not sent.
+        throw withDetail(new FileStoreError(422, "Could not process file. Check that it is a CSV, TSV or XLSX file that opens in a spreadsheet program, then send it again."), err);
       }
 
       if (tables.length === 0) {
@@ -1121,7 +1123,7 @@ export class FileStore {
     if (!detectKind(abs)) {
       throw new FileStoreError(
         415,
-        `Unsupported report type "${extname(abs) || abs}". Supported: .csv, .tsv, .xlsx.`,
+        `Unsupported report type "${extname(abs) || basename(abs)}". Supported: .csv, .tsv, .xlsx.`,
       );
     }
 
@@ -1406,10 +1408,7 @@ export class FileStore {
       await rm(jsonPath, { force: true }).catch(() => {});
       await this.removeFiles(fileId, { uploadPath: jsonPath, dbPath } as FileRecord).catch(() => {});
       if (err instanceof FileStoreError) throw err;
-      throw new FileStoreError(
-        422,
-        `Could not create artifact: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw withDetail(new FileStoreError(422, "Could not create artifact. Nothing was saved."), err);
     }
   }
 
@@ -1524,7 +1523,7 @@ export class FileStore {
       await this.removeFiles(fileId, { uploadPath, dbPath }).catch(() => {});
       if (err instanceof FileStoreError) throw err;
       if (opts.signal?.aborted && err === opts.signal.reason) throw err;
-      throw new FileStoreError(422, `Could not save the result: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+      throw withDetail(new FileStoreError(422, "Could not save the result. Nothing was saved. Try again."), err);
     } finally {
       release?.();
       await rm(staged.path, { force: true }).catch(() => {});
@@ -1606,7 +1605,7 @@ export class FileStore {
     } catch (err) {
       if (copy) await this.removeFiles(targetId, { uploadPath, dbPath }).catch(() => {});
       if (err instanceof FileStoreError) throw err;
-      throw new FileStoreError(422, `Could not adopt the result: ${err instanceof Error ? err.message.split("\n")[0] : String(err)}`);
+      throw withDetail(new FileStoreError(422, "Could not adopt the result."), err);
     }
   }
 
@@ -1863,10 +1862,7 @@ export class FileStore {
       if (err instanceof FileStoreError) throw err;
       // Refused for a reason the caller can act on: said as it is.
       if (err instanceof DocOpError) throw new FileStoreError(422, err.message);
-      throw new FileStoreError(
-        422,
-        `Could not render document: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw withDetail(new FileStoreError(422, "Could not render document. Nothing was saved."), err);
     } finally {
       release();
     }
@@ -2492,10 +2488,7 @@ export class FileStore {
       if (code === "ENOENT") {
         throw new FileStoreError(404, "File not found. It may have expired.");
       }
-      throw new FileStoreError(
-        500,
-        `Could not read the file record: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw withDetail(new FileStoreError(500, "Could not read the file record."), err);
     }
     if (!this.ownsRecord(record, requester)) {
       // Don't leak existence to a non-owner.
