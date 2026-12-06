@@ -31,6 +31,7 @@ import { IngestQueue, type FileStore, type Requester } from "../files/store.js";
 import { validateResultSql } from "../files/sqlGuard.js";
 import { FileStoreError, SQL_TYPE_NAME, isPlainNumberText, lineWriter, normalizeValue, stripNulls } from "../files/values.js";
 import type { AnalyticsResultsConfig, ResolvedResults, ResultBatch } from "./lookups.js";
+import { inFull, withoutPaths } from "../errors.js";
 
 /** Rows asked of the database at a time. */
 const BATCH_ROWS = 5000;
@@ -356,7 +357,15 @@ export class ResultRunner {
         else err = new FileStoreError(503, err.message, "BUSY");
       }
       const e = err as FileStoreError;
-      return { statusCode: e.statusCode, message: e.message, ...(e.code ? { code: e.code } : {}) };
+      // The plugin's rule: a 500 is how the store wraps an unexpected failure,
+      // words and all, so it is said only as that; the rest keep their words,
+      // without a path on this machine. What went wrong underneath is logged.
+      if (e.statusCode === 500 || !(e.statusCode >= 400 && e.statusCode < 600)) {
+        this.log("error", `query result ${job.id} failed: ${inFull(e)}`);
+        return { statusCode: 500, message: "Internal server error" };
+      }
+      if (e.detail) this.log("warn", `query result ${job.id} refused: ${inFull(e)}`);
+      return { statusCode: e.statusCode, message: withoutPaths(e.message), ...(e.code ? { code: e.code } : {}) };
     }
     const message = err instanceof Error ? err.message : String(err);
     const firstLine = message.split("\n")[0].trim();
@@ -366,7 +375,7 @@ export class ResultRunner {
       return { statusCode: 408, message: `The query took too long in the database, so nothing was saved. ${narrowOrAggregate}`, code: "QUERY_TIMEOUT" };
     }
     if (isQueryErrorCode(code)) {
-      return { statusCode: 422, message: `The query failed in the database: ${firstLine || "no reason given"}. Nothing was saved.`, code: "QUERY_ERROR" };
+      return { statusCode: 422, message: `The query failed in the database: ${withoutPaths(firstLine) || "no reason given"}. Nothing was saved.`, code: "QUERY_ERROR" };
     }
     return { statusCode: 502, message: "The database could not run the query to its end, so nothing was saved.", code: "DATABASE_UNAVAILABLE" };
   }

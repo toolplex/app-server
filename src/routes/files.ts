@@ -6,6 +6,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AppServerConfig, UploadedFile } from "../types.js";
 import { readUserHeaders, readOrgHeader } from "../user.js";
 import { FileStore, FileStoreError, type Requester } from "../files/store.js";
+import { withoutPaths } from "../errors.js";
 import type { XlsxDocSpec } from "../files/documents.js";
 
 /**
@@ -466,17 +467,19 @@ export function registerFileRoutes(
     },
   );
 
-  // Map FileStoreError → its HTTP status. Other errors fall through to the
-  // plugin-level handler (500). Scoped to this encapsulated route context.
-  fastify.setErrorHandler((error: Error & { statusCode?: number }, _req, reply: FastifyReply) => {
-    if (error instanceof FileStoreError) {
-      return reply.code(error.statusCode).send({ error: error.message, ...(error.code ? { code: error.code } : {}) });
-    }
-    fastify.log.error({ err: error }, "app-server file route error");
-    const status = error.statusCode ?? 500;
-    return reply
-      .code(status)
-      .send({ error: status >= 500 ? "Internal server error" : error.message });
+  // Map FileStoreError → its HTTP status, scoped to this encapsulated route
+  // context. The rule is the plugin handler's: the store's own words at any
+  // status but 500 (500 is how it wraps an unexpected failure, words and
+  // all), any other 5xx only "Internal server error", and never a path on
+  // this machine. What went wrong underneath goes to the log.
+  fastify.setErrorHandler((error: Error & { statusCode?: number; detail?: string }, _req, reply: FastifyReply) => {
+    const status = typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 500;
+    const store = error instanceof FileStoreError;
+    if (!store || status === 500) fastify.log.error({ err: error }, "app-server file route error");
+    else if (typeof error.detail === "string") fastify.log.warn({ err: error }, "app-server file route refusal");
+    if (status >= 500 && !(store && status !== 500)) return reply.code(status).send({ error: "Internal server error" });
+    const code = store ? (error as FileStoreError).code : undefined;
+    return reply.code(status).send({ error: withoutPaths(error.message), ...(code ? { code } : {}) });
   });
 
   void config;

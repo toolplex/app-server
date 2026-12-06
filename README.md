@@ -266,10 +266,14 @@ status is a 500.
   person reading them: they keep their words at any status but 500, such
   as a 503 while an app's records are still being loaded. A 500 is always
   the generic text.
+- Words that are sent never name a path on this machine: one is said as
+  `(path)`. What a system or database said underneath (a file it could not
+  open, a library it could not load) goes to the log only.
 
 The file, snapshot and results routes answer in their own shape,
-`{ error, code? }`: the file store's own errors with their words, and any
-other 5xx with `"Internal server error"`.
+`{ error, code? }`, by the same rule: the file store's own errors with their
+words at any status but 500, and any other 5xx, and every 500, with
+`"Internal server error"`.
 
 **Filters with several values.** `filters` holds one string per key; for a
 filter declared `multiple`, read the list with `filterList`, and turn it into

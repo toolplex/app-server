@@ -6,7 +6,7 @@
 // people, at any status.
 //   npx tsx test/error-bodies.ts
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
@@ -15,6 +15,11 @@ import { registerAppPages } from "../src/index.js";
 import { RecordsError } from "../src/apps/records/statement.js";
 import { FileStoreError } from "../src/files/values.js";
 import { QueryProcessError, QueryProcesses } from "../src/sandbox/supervisor.js";
+import { FileStore } from "../src/files/store.js";
+import { registerFileRoutes } from "../src/routes/files.js";
+import { registerResultRoutes } from "../src/routes/results.js";
+import { ResultRunner } from "../src/analytics/results.js";
+import type { ResultStream } from "../src/analytics/lookups.js";
 import type { AppServerConfig, PageDefinition } from "../src/types.js";
 
 const SECRET = "secret internal detail";
@@ -39,7 +44,7 @@ for (const filesOn of [true, false]) {
   const logged: string[] = [];
   const server = Fastify({
     logger: {
-      level: "error",
+      level: "warn",
       stream: new Writable({
         write(chunk, _enc, done) {
           logged.push(String(chunk));
@@ -179,6 +184,36 @@ for (const filesOn of [true, false]) {
     for (const r of [noProcess, queryFailed, osError]) assert.ok(!r.body.includes(DISK), `${label}: no path in ${r.body}`);
     passed += 5;
 
+    if (filesOn) {
+      // The file routes: the same rule, in their own shape.
+      const who = { ...auth, "x-toolplex-user-id": "u1", "x-toolplex-user-email": "u1@example.com", "x-toolplex-org-id": "org1" };
+      const upload = (name: string, content: Buffer) => {
+        const boundary = "----tp-error-bodies";
+        const head = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`);
+        const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+        return server.inject({ method: "POST", url: "/files", headers: { ...who, "content-type": `multipart/form-data; boundary=${boundary}` }, payload: Buffer.concat([head, content, tail]) });
+      };
+      // A file the parser cannot read: what it said names the upload's place on disk.
+      const unreadable = await upload("noise.csv", Buffer.from(Array.from({ length: 4000 }, (_, i) => (i * 37) % 256)));
+      assert.equal(unreadable.statusCode, 422, `${label}: ${unreadable.body}`);
+      assert.match(unreadable.json().error, /^Could not process file\. Check that it is a CSV, TSV or XLSX file/, label);
+      assert.ok(!unreadable.body.includes(dir) && !unreadable.body.includes("/"), `${label}: no path in ${unreadable.body}`);
+      assert.ok(logged.some((l) => l.includes(dir)), `${label}: what the parser said is in the log`);
+      // A query's own error keeps its words, without a path on this machine.
+      const ok = await upload("ok.csv", Buffer.from("a,b\n1,2\n"));
+      const fileId = ok.json().manifest.fileId as string;
+      const query = await server.inject({ method: "POST", url: `/files/${fileId}/query`, headers: who, payload: { sql: `SELECT CAST('${DISK}/x.txt' AS INTEGER)` } });
+      assert.equal(query.statusCode, 400, `${label}: ${query.body}`);
+      assert.match(query.json().error, /^Query failed: Conversion Error: Could not convert string '\(path\)' to INT32/, label);
+      // A record that cannot be read: a 500, said only as that.
+      await chmod(join(dir, `${fileId}.json`), 0o000);
+      const record = await server.inject({ method: "GET", url: `/files/${fileId}/manifest`, headers: who });
+      await chmod(join(dir, `${fileId}.json`), 0o644);
+      assert.deepEqual([record.statusCode, record.json()], [500, { error: "Internal server error" }], `${label}: ${record.body}`);
+      for (const r of [query, record]) assert.ok(!r.body.includes(DISK) && !r.body.includes(dir), `${label}: no path in ${r.body}`);
+      passed += 8;
+    }
+
     // Routes that answer for themselves are unchanged.
     const missing = await server.inject({ method: "GET", url: "/data/nope", headers: auth });
     assert.deepEqual([missing.statusCode, missing.json()], [404, { error: 'Resource "nope" not found' }], label);
@@ -186,6 +221,56 @@ for (const filesOn of [true, false]) {
   } finally {
     await processes.close();
     await server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+// The results routes: a job that fails says what the plugin would say.
+{
+  const dir = await mkdtemp(join(homedir(), ".tp-error-bodies-results-"));
+  const store = new FileStore({ enabled: true, dir, minFreeBytes: 0 }, { isolate: false });
+  await store.init();
+  const heard: string[] = [];
+  let fails: Error = new Error("unset");
+  // eslint-disable-next-line require-yield
+  const stream: ResultStream = async function* () {
+    throw fails;
+  };
+  const runner = new ResultRunner(store, { check: () => null, stream }, { tools: ["execute_sql"], maxRows: 1_000, timeoutMs: 10_000, keepMinutes: 5 }, (level, message) => void heard.push(`${level}: ${message}`));
+  const app = Fastify();
+  await app.register(async (scope) => {
+    registerFileRoutes(scope, {} as AppServerConfig, store);
+    registerResultRoutes(scope, runner, { answerWithinMs: 5_000 });
+  });
+  const who = { "x-toolplex-user-id": "u1", "x-toolplex-user-email": "u1@example.com", "x-toolplex-org-id": "org1" };
+  const result = async (err: Error) => {
+    fails = err;
+    const res = await app.inject({ method: "POST", url: "/results", headers: who, payload: { sql: "SELECT 1", tool: "execute_sql" } });
+    assert.ok(!res.body.includes(DISK), `results: no path in ${res.body}`);
+    const { status, error, code } = res.json();
+    return [res.statusCode, status, error, code];
+  };
+  try {
+    assert.deepEqual(
+      await result(new FileStoreError(500, `Could not read the file record: EACCES: permission denied, open '${DISK}/x.json'`)),
+      [500, "failed", "Internal server error", undefined],
+      "results: a store failure at 500",
+    );
+    assert.ok(heard.some((l) => l.includes(`${DISK}/x.json`)), "results: the detail is in the log");
+    assert.deepEqual(
+      await result(Object.assign(new Error(`invalid input syntax for type integer: "${DISK}/x"`), { code: "22P02" })),
+      [422, "failed", 'The query failed in the database: invalid input syntax for type integer: "(path)". Nothing was saved.', "QUERY_ERROR"],
+      "results: the query's own error, without the path",
+    );
+    assert.deepEqual(
+      await result(new FileStoreError(422, `Column "a" could not be held as INTEGER: Could not convert string '${DISK}/x' to INT32. Nothing was saved.`)),
+      [422, "failed", "Column \"a\" could not be held as INTEGER: Could not convert string '(path)' to INT32. Nothing was saved.", undefined],
+      "results: a refusal's words, without the path",
+    );
+    passed += 7;
+  } finally {
+    await runner.close();
+    await app.close();
+    await store.close();
     await rm(dir, { recursive: true, force: true });
   }
 }

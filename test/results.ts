@@ -215,7 +215,9 @@ try {
     const odd = await setup({ stream: (async function* () { yield { nope: true } as unknown as ResultBatch; })as ResultStream });
     const r = await odd.post("SELECT 1");
     assert.equal(r.statusCode, 500);
-    assert.match(r.json().error, /not a batch of rows/);
+    // A 500 says only that it failed; what failed is for this server's log.
+    assert.equal(r.json().error, "Internal server error");
+    assert.ok(odd.heard.some((l) => /not a batch of rows/.test(l)), odd.heard.join("\n"));
     assert.deepEqual(await odd.leftovers(), []);
     await odd.close();
     await t.close();
@@ -259,8 +261,9 @@ try {
       await refused(sql, 400, new RegExp(`this one has ${word} in it`));
     }
     await refused("SELECT 1", 400, /does not save results of "other_tool"\. It saves results of: execute_sql/, "other_tool");
-    await refused("SELECT explode", 500, /check of the query failed/);
-    await refused("SELECT maybe", 500, /no clear answer/);
+    // A check that fails is a 500, said only as that; why is in this server's log.
+    await refused("SELECT explode", 500, /^Internal server error$/);
+    await refused("SELECT maybe", 500, /^Internal server error$/);
     await refused("", 400, /'sql'/);
     await refused(`SELECT '${"x".repeat(70 * 1024)}'`, 413, /64 KB/);
     assert.equal(seen.sql.length, 0, "the query was never run");
