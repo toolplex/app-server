@@ -255,8 +255,8 @@ order_detail: {
 **When a handler throws.** The reply is `{ statusCode, code?, error,
 message }`: `error` and `message` hold the same text, and `statusCode` is
 the reply's status. An error keeps its own `statusCode` when it has one from
-400 to 599 (a 502, 503 or 504 stays what it is); only an error with no
-status is a 500.
+400 to 599 (a 502, 503 or 504 stays what it is); an error with no status,
+or with one outside 400–599 (such as a 302), is a 500.
 
 - A 4xx is the caller's to fix and says its own words, with its `code`.
 - A 5xx says only `"Internal server error in app-server handler"`, and the
@@ -266,14 +266,17 @@ status is a 500.
   person reading them: they keep their words at any status but 500, such
   as a 503 while an app's records are still being loaded. A 500 is always
   the generic text.
-- Words that are sent never name a path on this machine: one is said as
-  `(path)`. What a system or database said underneath (a file it could not
-  open, a library it could not load) goes to the log only.
+- Absolute paths in words that are sent are replaced with `(path)`; this
+  is a safeguard, not a guarantee (a path with spaces may keep its tail), so
+  keep paths out of the words your handlers throw. What a system or
+  database said underneath (a file it could not open, a library it could not
+  load) goes to the log only.
 
 The file, snapshot and results routes answer in their own shape,
-`{ error, code? }`, by the same rule: the file store's own errors with their
-words at any status but 500, and any other 5xx, and every 500, with
-`"Internal server error"`.
+`{ error, code? }`, by the same rule: the file store's own errors keep their
+words at any status but 500, any other 4xx keeps its words, and any other
+5xx, and every 500, says `"Internal server error"`. Paths in sent words are
+replaced with `(path)` here too.
 
 **Filters with several values.** `filters` holds one string per key; for a
 filter declared `multiple`, read the list with `filterList`, and turn it into
